@@ -18,17 +18,20 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      padding: 2.5rem 1rem;
+      padding: 1.5rem 1rem;
     }
 
     .wrap {
       width: 100%;
-      max-width: 820px;
+      max-width: 1100px;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
     }
 
     h1 {
-      margin: 0 0 1rem;
-      font-size: 1.5rem;
+      margin: 0;
+      font-size: 1.4rem;
       text-align: center;
     }
 
@@ -67,23 +70,17 @@
     }
 
     .status {
-      margin-top: 0.75rem;
       font-size: 0.85rem;
       color: #9ca3af;
       min-height: 1.2em;
     }
 
-    pre {
-      margin-top: 0.5rem;
-      padding: 1rem;
-      border-radius: 10px;
-      background: #030712;
+    iframe {
+      width: 100%;
+      height: 75vh;
       border: 1px solid #1f2937;
-      white-space: pre-wrap;
-      word-break: break-word;
-      overflow-x: auto;
-      max-height: 70vh;
-      font-size: 0.88rem;
+      border-radius: 10px;
+      background: #ffffff;
     }
   </style>
 </head>
@@ -95,7 +92,7 @@
       <input
         id="urlInput"
         type="text"
-        placeholder="Enter a URL (e.g. example.com or https://api.github.com)"
+        placeholder="Enter a URL (e.g. example.com)"
         autofocus
         required
       />
@@ -103,14 +100,18 @@
     </form>
 
     <div class="status" id="status"></div>
-    <pre id="output">Type a URL above and press Go.</pre>
+    <iframe
+      id="viewer"
+      sandbox="allow-scripts allow-forms allow-popups"
+      title="Proxied Page Viewer"
+    ></iframe>
   </div>
 
   <script>
     const form = document.getElementById("urlForm");
     const input = document.getElementById("urlInput");
     const statusEl = document.getElementById("status");
-    const output = document.getElementById("output");
+    const viewer = document.getElementById("viewer");
 
     const proxyBase = window.location.origin.startsWith("http")
       ? window.location.origin
@@ -123,14 +124,21 @@
       return `https://${trimmed}`;
     }
 
+    function injectBaseHref(html, targetUrl) {
+      const baseTag = `<base href="${targetUrl.replace(/"/g, "&quot;")}">`;
+      if (/<head(\s[^>]*)?>/i.test(html)) {
+        return html.replace(/<head(\s[^>]*)?>/i, (match) => `${match}\n${baseTag}`);
+      }
+      return `${baseTag}\n${html}`;
+    }
+
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const targetUrl = normalizeUrl(input.value);
       if (!targetUrl) return;
 
       input.value = targetUrl;
-      statusEl.textContent = `Fetching ${targetUrl}...`;
-      output.textContent = "Loading...";
+      statusEl.textContent = `Loading ${targetUrl}...`;
 
       const start = performance.now();
 
@@ -138,21 +146,25 @@
         const res = await fetch(
           `${proxyBase}/proxy?url=${encodeURIComponent(targetUrl)}`
         );
+        const contentType = res.headers.get("content-type") || "";
         const text = await res.text();
         const ms = Math.round(performance.now() - start);
 
-        let formatted = text;
-        try {
-          formatted = JSON.stringify(JSON.parse(text), null, 2);
-        } catch {
-          // Keep HTML or plain text as-is
+        if (contentType.includes("text/html") || /<!doctype html|<html/i.test(text)) {
+          viewer.srcdoc = injectBaseHref(text, targetUrl);
+        } else {
+          // Wrap JSON, plain text, or XML in a simple readable document
+          const escaped = text
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+          viewer.srcdoc = `<!DOCTYPE html><html><body style="font-family:monospace;padding:16px;white-space:pre-wrap;word-break:break-word;">${escaped}</body></html>`;
         }
 
         statusEl.textContent = `HTTP ${res.status} · ${ms} ms`;
-        output.textContent = formatted || "(Empty response)";
       } catch (err) {
-        statusEl.textContent = "Request failed";
-        output.textContent = err.message;
+        statusEl.textContent = "Failed to load";
+        viewer.srcdoc = `<pre style="font-family:monospace;padding:16px;color:#b91c1c;">Error: ${err.message}</pre>`;
       }
     });
   </script>
