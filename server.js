@@ -1,6 +1,9 @@
 import express from "express";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const app = express();
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: true, limit: "2mb" }));
@@ -19,6 +22,11 @@ function setCorsHeaders(res) {
 app.options("*", (req, res) => {
   setCorsHeaders(res);
   res.sendStatus(204);
+});
+
+// Serve Naproxide UI on /
+app.get("/", (req, res) => {
+  res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
 // Status route
@@ -96,7 +104,6 @@ app.all("/proxy", async (req, res) => {
   }
 });
 
-// Only listen locally; Vercel handles the server lifecycle in production
 if (!process.env.VERCEL) {
   const PORT = Number(process.env.PORT) || 3000;
   app.listen(PORT, () => {
