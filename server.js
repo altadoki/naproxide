@@ -93,7 +93,7 @@ function encodeTargetParam(targetUrl) {
 function decodeHtmlEntities(str) {
   return str
     .replace(/&amp;/gi, "&")
-    .replace(/&#38;/g, "&")
+    .replace(/&#38;/gi, "&")
     .replace(/&quot;/gi, '"');
 }
 
@@ -219,9 +219,7 @@ function buildClientRuntimeHook(upstreamUrl) {
   }
 
   function rewriteElementAttrs(el) {
-    if (!el || !el.getAttributeNames || (el.dataset && el.dataset.naproxideDone === "1")) {
-      return;
-    }
+    if (!el || !el.getAttributeNames) return;
     for (const attr of el.getAttributeNames()) {
       const val = el.getAttribute(attr);
       if (!val) continue;
@@ -247,7 +245,6 @@ function buildClientRuntimeHook(upstreamUrl) {
         if (proxied !== val) el.setAttribute(attr, proxied);
       }
     }
-    if (el.dataset) el.dataset.naproxideDone = "1";
   }
 
   function reportUrl(upstreamTarget) {
@@ -397,9 +394,14 @@ function buildClientRuntimeHook(upstreamUrl) {
 
   const observer = new MutationObserver((mutations) => {
     for (let i = 0; i < mutations.length; i++) {
-      const added = mutations[i].addedNodes;
-      for (let j = 0; j < added.length; j++) {
-        scheduleRewrite(added[j]);
+      const m = mutations[i];
+      if (m.type === "attributes") {
+        scheduleRewrite(m.target);
+      } else {
+        const added = m.addedNodes;
+        for (let j = 0; j < added.length; j++) {
+          scheduleRewrite(added[j]);
+        }
       }
     }
   });
@@ -407,6 +409,23 @@ function buildClientRuntimeHook(upstreamUrl) {
   observer.observe(document.documentElement, {
     childList: true,
     subtree: true,
+    attributes: true,
+    attributeFilter: [
+      "src",
+      "href",
+      "poster",
+      "action",
+      "xlink:href",
+      "srcset",
+      "data-src",
+      "data-srcset",
+      "data-lazy-src",
+      "data-original",
+      "data-bg",
+      "data-image",
+      "data-hero",
+      "data-poster",
+    ],
   });
 
   if (document.readyState === "loading") {
