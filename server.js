@@ -42,15 +42,27 @@ app.get("/api/health", (req, res) => {
   res.status(200).json({ service: "naproxide", status: "ok" });
 });
 
-app.all("/proxy", async (req, res) => {
-  const targetUrl = req.query.url;
-  if (!targetUrl) {
-    return res.status(400).json({ error: "Missing ?url= query parameter" });
+function decodeTargetParam(encoded) {
+  if (!encoded || typeof encoded !== "string") return null;
+  let base64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
+  while (base64.length % 4 !== 0) {
+    base64 += "=";
+  }
+  try {
+    return Buffer.from(base64, "base64").toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+async function handleProxyRequest(req, res, rawTargetUrl) {
+  if (!rawTargetUrl) {
+    return res.status(400).json({ error: "Missing target URL" });
   }
 
   let parsed;
   try {
-    parsed = new URL(targetUrl);
+    parsed = new URL(rawTargetUrl);
   } catch {
     return res.status(400).json({ error: "Invalid URL" });
   }
@@ -58,7 +70,7 @@ app.all("/proxy", async (req, res) => {
   if (!["http:", "https:"].includes(parsed.protocol)) {
     return res
       .status(400)
-      .json({ error: "Only http and https URLs are allowed" });
+      .json({ error: "Only http and https are allowed" });
   }
 
   const forwardHeaders = {
@@ -112,6 +124,18 @@ app.all("/proxy", async (req, res) => {
       details: err.message,
     });
   }
+}
+
+app.all("/s/:encoded", async (req, res) => {
+  const decodedUrl = decodeTargetParam(req.params.encoded);
+  if (!decodedUrl) {
+    return res.status(400).json({ error: "Invalid encoded target" });
+  }
+  return handleProxyRequest(req, res, decodedUrl);
+});
+
+app.all("/proxy", async (req, res) => {
+  return handleProxyRequest(req, res, req.query.url);
 });
 
 if (!process.env.VERCEL) {
