@@ -21,7 +21,7 @@ function setCorsHeaders(res) {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, X-Requested-With, X-Target-Origin, X-Target-Referer, X-Naproxide-Target",
+      "Content-Type, Authorization, X-Requested-With, X-Target-Origin, X-Target-Referer",
     "Access-Control-Expose-Headers": "*",
   });
 }
@@ -36,15 +36,6 @@ app.use((req, res, next) => {
 
 app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "index.html"));
-});
-
-app.get("/sw.js", (req, res) => {
-  res.set({
-    "Content-Type": "application/javascript; charset=utf-8",
-    "Cache-Control": "no-store, no-cache, must-revalidate",
-    "Service-Worker-Allowed": "/",
-  });
-  res.sendFile(path.join(__dirname, "public", "sw.js"));
 });
 
 app.get("/api/health", (req, res) => {
@@ -79,9 +70,17 @@ function decodeHtmlEntities(str) {
     .replace(/&quot;/gi, '"');
 }
 
+function normalizeInputRef(rawRef) {
+  const cleaned = decodeHtmlEntities(rawRef.trim());
+  if (cleaned.startsWith("//")) {
+    return `https:${cleaned}`;
+  }
+  return cleaned;
+}
+
 function toProxyUrl(rawRef, baseUrl) {
   if (!rawRef) return rawRef;
-  const cleaned = decodeHtmlEntities(rawRef.trim());
+  const cleaned = normalizeInputRef(rawRef);
   if (
     !cleaned ||
     cleaned.startsWith("#") ||
@@ -133,16 +132,104 @@ function rewriteCss(cssText, baseUrl) {
   return updated;
 }
 
+function buildClientRuntimeHook(upstreamUrl) {
+  const safeUpstream = JSON.stringify(upstreamUrl);
+  return `<script data-naproxide-hook="1">
+(() => {
+  const UPSTREAM_BASE = ${safeUpstream};
+
+  function toB64Url(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+  }
+
+  function resolveProxy(input) {
+    if (!input) return input;
+    const raw = typeof input === "string" ? input.trim() : String(input);
+    if (
+      !raw ||
+      raw.startsWith("#") ||
+      raw.startsWith("/s/") ||
+      /^(data:|blob:|javascript:|mailto:|tel:)/i.test(raw)
+    ) {
+      return input;
+    }
+    const normalized = raw.startsWith("//") ? "https:" + raw : raw;
+    try {
+      const resolved = new URL(normalized, UPSTREAM_BASE).toString();
+      if (!/^https?:/i.test(resolved)) return input;
+      return window.location.origin + "/s/" + toB64Url(resolved);
+    } catch {
+      return input;
+    }
+  }
+
+  const origFetch = window.fetch.bind(window);
+  window.fetch = function(input, init) {
+    if (typeof input === "string" || input instanceof URL) {
+      return origFetch(resolveProxy(input.toString()), init);
+    }
+    if (input && typeof input === "object" && "url" in input) {
+      const proxiedUrl = resolveProxy(input.url);
+      return origFetch(new Request(proxiedUrl, input), init);
+    }
+    return origFetch(input, init);
+  };
+
+  const origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+    return origOpen.call(this, method, resolveProxy(url), ...rest);
+  };
+
+  const origWindowOpen = window.open.bind(window);
+  window.open = function(url, target, features) {
+    return origWindowOpen(url ? resolveProxy(url) : url, target, features);
+  };
+
+  document.addEventListener("click", (e) => {
+    const anchor = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!anchor) return;
+    const href = anchor.getAttribute("href");
+    if (!href || href.startsWith("#") || href.startsWith("/s/")) return;
+    const proxied = resolveProxy(href);
+    if (typeof proxied === "string" && proxied !== href) {
+      anchor.setAttribute("href", proxied);
+    }
+  }, true);
+})();
+</script>`;
+}
+
 function rewriteHtml(htmlText, baseUrl) {
+  let effectiveBase = baseUrl;
+
+  // Respect <base href="..."> if present
+  const baseMatch = htmlText.match(/<base\b[^>]*href\s*=\s*(["'])([\s\S]*?)\1/i);
+  if (baseMatch && baseMatch[2]) {
+    try {
+      effectiveBase = new URL(normalizeInputRef(baseMatch[2]), baseUrl).toString();
+    } catch {
+      effectiveBase = baseUrl;
+    }
+  }
+
   let updated = htmlText.replace(
     /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi,
     ""
   );
 
+  // Neutralize <base> tag so it doesn't point relative URLs at the external origin directly
+  updated = updated.replace(
+    /(<base\b[^>]*\s+href\s*=\s*)(["'])([\s\S]*?)\2/gi,
+    (_full, prefix, quote, val) => `${prefix}${quote}${toProxyUrl(val, baseUrl)}${quote}`
+  );
+
   updated = updated.replace(
     /(\s(?:href|src|action|poster|data-src|data-lazy-src|data-original|data-bg|xlink:href)\s*=\s*)(["'])([\s\S]*?)\2/gi,
     (_full, attrPrefix, quote, urlVal) => {
-      const proxied = toProxyUrl(urlVal, baseUrl);
+      const proxied = toProxyUrl(urlVal, effectiveBase);
       return `${attrPrefix}${quote}${proxied}${quote}`;
     }
   );
@@ -150,23 +237,30 @@ function rewriteHtml(htmlText, baseUrl) {
   updated = updated.replace(
     /(\s(?:srcset|data-srcset)\s*=\s*)(["'])([\s\S]*?)\2/gi,
     (_full, attrPrefix, quote, srcsetVal) => {
-      return `${attrPrefix}${quote}${rewriteSrcset(srcsetVal, baseUrl)}${quote}`;
+      return `${attrPrefix}${quote}${rewriteSrcset(srcsetVal, effectiveBase)}${quote}`;
     }
   );
 
   updated = updated.replace(
     /(\sstyle\s*=\s*)(["'])([\s\S]*?)\2/gi,
     (_full, attrPrefix, quote, styleVal) => {
-      return `${attrPrefix}${quote}${rewriteCss(styleVal, baseUrl)}${quote}`;
+      return `${attrPrefix}${quote}${rewriteCss(styleVal, effectiveBase)}${quote}`;
     }
   );
 
   updated = updated.replace(
     /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
     (_full, openTag, cssBlock, closeTag) => {
-      return `${openTag}${rewriteCss(cssBlock, baseUrl)}${closeTag}`;
+      return `${openTag}${rewriteCss(cssBlock, effectiveBase)}${closeTag}`;
     }
   );
+
+  const hook = buildClientRuntimeHook(effectiveBase);
+  if (/<head\b[^>]*>/i.test(updated)) {
+    updated = updated.replace(/(<head\b[^>]*>)/i, `$1\n${hook}`);
+  } else {
+    updated = `${hook}\n${updated}`;
+  }
 
   return updated;
 }
@@ -178,7 +272,7 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
 
   let parsed;
   try {
-    parsed = new URL(rawTargetUrl);
+    parsed = new URL(normalizeInputRef(rawTargetUrl));
   } catch {
     return res.status(400).json({ error: "Invalid URL" });
   }
