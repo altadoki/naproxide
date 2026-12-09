@@ -55,6 +55,107 @@ function decodeTargetParam(encoded) {
   }
 }
 
+function encodeTargetParam(targetUrl) {
+  return Buffer.from(targetUrl, "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+function toProxyUrl(rawRef, baseUrl) {
+  if (!rawRef) return rawRef;
+  const trimmed = rawRef.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith("#") ||
+    /^(data:|blob:|javascript:|mailto:|tel:)/i.test(trimmed)
+  ) {
+    return rawRef;
+  }
+
+  try {
+    const resolved = new URL(trimmed, baseUrl).toString();
+    if (!/^https?:/i.test(resolved)) return rawRef;
+    return `/s/${encodeTargetParam(resolved)}`;
+  } catch {
+    return rawRef;
+  }
+}
+
+function rewriteSrcset(srcsetValue, baseUrl) {
+  return srcsetValue
+    .split(",")
+    .map((entry) => {
+      const part = entry.trim();
+      if (!part) return part;
+      const match = part.match(/^(\S+)(\s+.*)?$/);
+      if (!match) return part;
+      const proxied = toProxyUrl(match[1], baseUrl);
+      return `${proxied}${match[2] || ""}`;
+    })
+    .join(", ");
+}
+
+function rewriteCss(cssText, baseUrl) {
+  // Rewrite url(...)
+  let updated = cssText.replace(
+    /url\(\s*(['"]?)([^'"()]+)\1\s*\)/gi,
+    (_full, quote, urlVal) => {
+      const proxied = toProxyUrl(urlVal, baseUrl);
+      return `url(${quote}${proxied}${quote})`;
+    }
+  );
+
+  // Rewrite @import "..." or @import '...'
+  updated = updated.replace(
+    /@import\s+(['"])([^'"]+)\1/gi,
+    (_full, quote, urlVal) => {
+      const proxied = toProxyUrl(urlVal, baseUrl);
+      return `@import ${quote}${proxied}${quote}`;
+    }
+  );
+
+  return updated;
+}
+
+function rewriteHtml(htmlText, baseUrl) {
+  // Rewrite href, src, action, poster attributes
+  let updated = htmlText.replace(
+    /(\s(?:href|src|action|poster)\s*=\s*)(["'])([\s\S]*?)\2/gi,
+    (_full, attrPrefix, quote, urlVal) => {
+      const proxied = toProxyUrl(urlVal, baseUrl);
+      return `${attrPrefix}${quote}${proxied}${quote}`;
+    }
+  );
+
+  // Rewrite srcset attributes
+  updated = updated.replace(
+    /(\ssrcset\s*=\s*)(["'])([\s\S]*?)\2/gi,
+    (_full, attrPrefix, quote, srcsetVal) => {
+      return `${attrPrefix}${quote}${rewriteSrcset(srcsetVal, baseUrl)}${quote}`;
+    }
+  );
+
+  // Rewrite inline style="..." url(...)
+  updated = updated.replace(
+    /(\sstyle\s*=\s*)(["'])([\s\S]*?)\2/gi,
+    (_full, attrPrefix, quote, styleVal) => {
+      return `${attrPrefix}${quote}${rewriteCss(styleVal, baseUrl)}${quote}`;
+    }
+  );
+
+  // Rewrite <style>...</style> blocks
+  updated = updated.replace(
+    /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
+    (_full, openTag, cssBlock, closeTag) => {
+      return `${openTag}${rewriteCss(cssBlock, baseUrl)}${closeTag}`;
+    }
+  );
+
+  return updated;
+}
+
 async function handleProxyRequest(req, res, rawTargetUrl) {
   if (!rawTargetUrl) {
     return res.status(400).json({ error: "Missing target URL" });
@@ -108,6 +209,8 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
 
   try {
     const upstream = await fetch(parsed.toString(), fetchOptions);
+    const effectiveUrl = upstream.url || parsed.toString();
+    const contentType = upstream.headers.get("content-type") || "";
     const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
 
     res.status(upstream.status);
@@ -115,6 +218,16 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
       if (!BLOCKED_RESPONSE_HEADERS.has(key.toLowerCase())) {
         res.setHeader(key, value);
       }
+    }
+
+    if (contentType.includes("text/html")) {
+      const html = bodyBuffer.toString("utf8");
+      return res.send(rewriteHtml(html, effectiveUrl));
+    }
+
+    if (contentType.includes("text/css")) {
+      const css = bodyBuffer.toString("utf8");
+      return res.send(rewriteCss(css, effectiveUrl));
     }
 
     return res.send(bodyBuffer);
