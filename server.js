@@ -1,5 +1,6 @@
 import express from "express";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 const app = express();
@@ -132,6 +133,42 @@ function rewriteCss(cssText, baseUrl) {
   return updated;
 }
 
+// Conservative JS rewrite for common quoted fetch/XHR/location/root-relative strings
+function rewriteJs(jsText, baseUrl) {
+  // Don't double-rewrite our own injected hook block
+  if (jsText.includes('data-naproxide-hook="1"')) {
+    return jsText;
+  }
+
+  // Rewrite quoted absolute http(s) URLs or protocol-relative // URLs
+  let updated = jsText.replace(
+    /(["'])(https?:\/\/[^"'\s<>]+|\/\/[^"'\s<>]+)\1/g,
+    (_full, quote, urlVal) => {
+      const proxied = toProxyUrl(urlVal, baseUrl);
+      return `${quote}${proxied}${quote}`;
+    }
+  );
+
+  // Rewrite common fetch("...") / fetch('...') / location.href = "..." patterns
+  updated = updated.replace(
+    /(\bfetch\s*\(\s*)(["'])(\/[^"'\s<>]+)\2/g,
+    (_full, prefix, quote, relPath) => {
+      const proxied = toProxyUrl(relPath, baseUrl);
+      return `${prefix}${quote}${proxied}${quote}`;
+    }
+  );
+
+  updated = updated.replace(
+    /(\b(?:window\.)?location(?:\.href)?\s*=\s*)(["'])(\/[^"'\s<>]+)\2/g,
+    (_full, prefix, quote, relPath) => {
+      const proxied = toProxyUrl(relPath, baseUrl);
+      return `${prefix}${quote}${proxied}${quote}`;
+    }
+  );
+
+  return updated;
+}
+
 function buildClientRuntimeHook(upstreamUrl) {
   const safeUpstream = JSON.stringify(upstreamUrl);
   return `<script data-naproxide-hook="1">
@@ -145,26 +182,46 @@ function buildClientRuntimeHook(upstreamUrl) {
     return btoa(bin).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
   }
 
-  function resolveProxy(input) {
-    if (!input) return input;
+  function resolveUpstream(input) {
+    if (!input) return null;
     const raw = typeof input === "string" ? input.trim() : String(input);
     if (
       !raw ||
       raw.startsWith("#") ||
-      raw.startsWith("/s/") ||
       /^(data:|blob:|javascript:|mailto:|tel:)/i.test(raw)
     ) {
-      return input;
+      return null;
     }
     const normalized = raw.startsWith("//") ? "https:" + raw : raw;
     try {
       const resolved = new URL(normalized, UPSTREAM_BASE).toString();
-      if (!/^https?:/i.test(resolved)) return input;
-      return window.location.origin + "/s/" + toB64Url(resolved);
+      return /^https?:/i.test(resolved) ? resolved : null;
     } catch {
-      return input;
+      return null;
     }
   }
+
+  function resolveProxy(input) {
+    if (!input) return input;
+    const raw = typeof input === "string" ? input.trim() : String(input);
+    if (raw.startsWith("/s/")) return input;
+    const resolved = resolveUpstream(raw);
+    if (!resolved) return input;
+    return window.location.origin + "/s/" + toB64Url(resolved);
+  }
+
+  function reportUrl(upstreamTarget) {
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(
+          { type: "NAPROXIDE_URL", url: upstreamTarget },
+          window.location.origin
+        );
+      }
+    } catch {}
+  }
+
+  reportUrl(UPSTREAM_BASE);
 
   const origFetch = window.fetch.bind(window);
   window.fetch = function(input, init) {
@@ -188,16 +245,84 @@ function buildClientRuntimeHook(upstreamUrl) {
     return origWindowOpen(url ? resolveProxy(url) : url, target, features);
   };
 
+  const origPushState = history.pushState.bind(history);
+  history.pushState = function(state, title, url) {
+    if (url) {
+      const resolved = resolveUpstream(String(url));
+      if (resolved) {
+        reportUrl(resolved);
+        return origPushState(state, title, "/s/" + toB64Url(resolved));
+      }
+    }
+    return origPushState(state, title, url);
+  };
+
+  const origReplaceState = history.replaceState.bind(history);
+  history.replaceState = function(state, title, url) {
+    if (url) {
+      const resolved = resolveUpstream(String(url));
+      if (resolved) {
+        reportUrl(resolved);
+        return origReplaceState(state, title, "/s/" + toB64Url(resolved));
+      }
+    }
+    return origReplaceState(state, title, url);
+  };
+
+  document.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (!form || !(form instanceof HTMLFormElement)) return;
+    const method = (form.getAttribute("method") || "GET").toUpperCase();
+    const rawAction = form.getAttribute("action") || UPSTREAM_BASE;
+    const baseTarget = resolveUpstream(rawAction) || UPSTREAM_BASE;
+
+    if (method === "GET") {
+      e.preventDefault();
+      const params = new URLSearchParams(new FormData(form));
+      const targetUrl = new URL(baseTarget);
+      for (const [k, v] of params.entries()) {
+        targetUrl.searchParams.set(k, v);
+      }
+      window.location.href = resolveProxy(targetUrl.toString());
+    } else {
+      form.setAttribute("action", resolveProxy(baseTarget));
+    }
+  }, true);
+
   document.addEventListener("click", (e) => {
     const anchor = e.target && e.target.closest ? e.target.closest("a[href]") : null;
     if (!anchor) return;
     const href = anchor.getAttribute("href");
-    if (!href || href.startsWith("#") || href.startsWith("/s/")) return;
+    if (!href || href.startsWith("#")) return;
     const proxied = resolveProxy(href);
     if (typeof proxied === "string" && proxied !== href) {
       anchor.setAttribute("href", proxied);
     }
+    if (anchor.getAttribute("target") === "_blank" || anchor.getAttribute("target") === "_top") {
+      anchor.setAttribute("target", "_self");
+    }
   }, true);
+
+  const observer = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      for (const node of m.addedNodes) {
+        if (!node || node.nodeType !== 1) continue;
+        const targets = [node, ...(node.querySelectorAll ? node.querySelectorAll("[src],[href],[poster]") : [])];
+        for (const el of targets) {
+          for (const attr of ["src", "href", "poster"]) {
+            if (el.hasAttribute && el.hasAttribute(attr)) {
+              const val = el.getAttribute(attr);
+              const proxied = resolveProxy(val);
+              if (typeof proxied === "string" && proxied !== val) {
+                el.setAttribute(attr, proxied);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+  observer.observe(document.documentElement, { childList: true, subtree: true });
 })();
 </script>`;
 }
@@ -205,7 +330,6 @@ function buildClientRuntimeHook(upstreamUrl) {
 function rewriteHtml(htmlText, baseUrl) {
   let effectiveBase = baseUrl;
 
-  // Respect <base href="..."> if present
   const baseMatch = htmlText.match(/<base\b[^>]*href\s*=\s*(["'])([\s\S]*?)\1/i);
   if (baseMatch && baseMatch[2]) {
     try {
@@ -220,7 +344,6 @@ function rewriteHtml(htmlText, baseUrl) {
     ""
   );
 
-  // Neutralize <base> tag so it doesn't point relative URLs at the external origin directly
   updated = updated.replace(
     /(<base\b[^>]*\s+href\s*=\s*)(["'])([\s\S]*?)\2/gi,
     (_full, prefix, quote, val) => `${prefix}${quote}${toProxyUrl(val, baseUrl)}${quote}`
@@ -255,6 +378,17 @@ function rewriteHtml(htmlText, baseUrl) {
     }
   );
 
+  // Rewrite inline <script> blocks (skipping JSON/LD or our own hook)
+  updated = updated.replace(
+    /(<script\b(?![^>]*\btype\s*=\s*["']?(?:application\/json|application\/ld\+json|importmap)["']?)[^>]*>)([\s\S]*?)(<\/script>)/gi,
+    (_full, openTag, jsBlock, closeTag) => {
+      if (!jsBlock.trim() || openTag.includes("data-naproxide-hook")) {
+        return `${openTag}${jsBlock}${closeTag}`;
+      }
+      return `${openTag}${rewriteJs(jsBlock, effectiveBase)}${closeTag}`;
+    }
+  );
+
   const hook = buildClientRuntimeHook(effectiveBase);
   if (/<head\b[^>]*>/i.test(updated)) {
     updated = updated.replace(/(<head\b[^>]*>)/i, `$1\n${hook}`);
@@ -263,6 +397,12 @@ function rewriteHtml(htmlText, baseUrl) {
   }
 
   return updated;
+}
+
+function isJavaScriptContentType(contentType) {
+  return /(?:application|text)\/(?:x-)?(?:javascript|ecmascript|module)/i.test(
+    contentType
+  );
 }
 
 async function handleProxyRequest(req, res, rawTargetUrl) {
@@ -318,7 +458,6 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     const upstream = await fetch(parsed.toString(), fetchOptions);
     const effectiveUrl = upstream.url || parsed.toString();
     const contentType = upstream.headers.get("content-type") || "";
-    const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
 
     res.status(upstream.status);
     for (const [key, value] of upstream.headers.entries()) {
@@ -328,15 +467,26 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     }
 
     if (contentType.includes("text/html")) {
-      const html = bodyBuffer.toString("utf8");
+      const html = Buffer.from(await upstream.arrayBuffer()).toString("utf8");
       return res.send(rewriteHtml(html, effectiveUrl));
     }
 
     if (contentType.includes("text/css")) {
-      const css = bodyBuffer.toString("utf8");
+      const css = Buffer.from(await upstream.arrayBuffer()).toString("utf8");
       return res.send(rewriteCss(css, effectiveUrl));
     }
 
+    if (isJavaScriptContentType(contentType)) {
+      const js = Buffer.from(await upstream.arrayBuffer()).toString("utf8");
+      return res.send(rewriteJs(js, effectiveUrl));
+    }
+
+    // Stream binary/other payloads directly without buffering the entire body in RAM
+    if (upstream.body) {
+      return Readable.fromWeb(upstream.body).pipe(res);
+    }
+
+    const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
     return res.send(bodyBuffer);
   } catch (err) {
     return res.status(502).json({
