@@ -1,10 +1,20 @@
 import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Readable } from "node:stream";
 
 const app = express();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const BLOCKED_RESPONSE_HEADERS = new Set([
+  "x-frame-options",
+  "content-security-policy",
+  "content-security-policy-report-only",
+  "cross-origin-embedder-policy",
+  "cross-origin-opener-policy",
+  "content-encoding",
+  "content-length",
+  "transfer-encoding",
+]);
 
 function setCorsHeaders(res) {
   res.set({
@@ -32,17 +42,6 @@ app.get("/api/health", (req, res) => {
   res.status(200).json({ service: "naproxide", status: "ok" });
 });
 
-const BLOCKED_RESPONSE_HEADERS = new Set([
-  "x-frame-options",
-  "content-security-policy",
-  "content-security-policy-report-only",
-  "cross-origin-embedder-policy",
-  "cross-origin-opener-policy",
-  "content-encoding",
-  "content-length",
-  "transfer-encoding",
-]);
-
 app.all("/proxy", async (req, res) => {
   const targetUrl = req.query.url;
   if (!targetUrl) {
@@ -57,7 +56,9 @@ app.all("/proxy", async (req, res) => {
   }
 
   if (!["http:", "https:"].includes(parsed.protocol)) {
-    return res.status(400).json({ error: "Only http and https are allowed" });
+    return res
+      .status(400)
+      .json({ error: "Only http and https URLs are allowed" });
   }
 
   const forwardHeaders = {
@@ -84,32 +85,32 @@ app.all("/proxy", async (req, res) => {
   };
 
   if (!["GET", "HEAD"].includes(req.method)) {
-    fetchOptions.body = Readable.toWeb(req);
-    fetchOptions.duplex = "half";
+    const chunks = [];
+    for await (const chunk of req) {
+      chunks.push(chunk);
+    }
+    if (chunks.length > 0) {
+      fetchOptions.body = Buffer.concat(chunks);
+    }
   }
 
   try {
     const upstream = await fetch(parsed.toString(), fetchOptions);
-    res.status(upstream.status);
+    const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
 
+    res.status(upstream.status);
     for (const [key, value] of upstream.headers.entries()) {
       if (!BLOCKED_RESPONSE_HEADERS.has(key.toLowerCase())) {
         res.setHeader(key, value);
       }
     }
 
-    if (!upstream.body) {
-      return res.end();
-    }
-
-    Readable.fromWeb(upstream.body).pipe(res);
+    return res.send(bodyBuffer);
   } catch (err) {
-    if (!res.headersSent) {
-      res.status(502).json({
-        error: "Failed to fetch target URL",
-        details: err.message,
-      });
-    }
+    return res.status(502).json({
+      error: "Failed to fetch target URL",
+      details: err.message,
+    });
   }
 });
 
