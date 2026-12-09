@@ -1,0 +1,16 @@
+{
+  "name": "naproxide",
+  "version": "1.0.0",
+  "description": "Cross-origin proxy server",
+  "main": "server.js",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

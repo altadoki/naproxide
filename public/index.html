@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Naproxide — Cross-Origin Proxy</title>
+  <style>
+    :root {
+      --bg: #090d16;
+      --card: #111827;
+      --input: #1f2937;
+      --border: #374151;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --ok: #10b981;
+      --err: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      max-width: 860px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1.25rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.75rem;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.4rem;
+      letter-spacing: -0.02em;
+    }
+
+    .badge {
+      font-size: 0.78rem;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      background: #1e293b;
+      color: var(--ok);
+      border: 1px solid #334155;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 140px;
+      gap: 0.75rem;
+    }
+
+    label {
+      display: block;
+      margin-top: 0.85rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    input, select, textarea {
+      width: 100%;
+      margin-top: 0.3rem;
+      padding: 0.6rem 0.75rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--input);
+      color: var(--text);
+      font-size: 0.95rem;
+    }
+
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .actions {
+      display: flex;
+      gap: 0.6rem;
+      margin-top: 1.1rem;
+    }
+
+    button {
+      padding: 0.65rem 1rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--input);
+      color: var(--text);
+      font-size: 0.92rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    button.primary {
+      flex: 1;
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    button.primary:hover {
+      background: var(--accent-hover);
+    }
+
+    button.secondary:hover {
+      border-color: #6b7280;
+    }
+
+    .meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 1.25rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    pre {
+      margin-top: 0.45rem;
+      padding: 1rem;
+      border-radius: 8px;
+      background: #030712;
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 460px;
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Naproxide</h1>
+    <span class="badge" id="statusBadge">Ready</span>
+  </header>
+
+  <div class="card">
+    <label for="proxyUrl">Naproxide Proxy Base URL</label>
+    <input id="proxyUrl" type="text" />
+
+    <div class="grid">
+      <div>
+        <label for="targetUrl">Target URL</label>
+        <input
+          id="targetUrl"
+          type="text"
+          value="https://jsonplaceholder.typicode.com/todos/1"
+          placeholder="https://api.example.com/endpoint"
+        />
+      </div>
+      <div>
+        <label for="method">Method</label>
+        <select id="method">
+          <option value="GET">GET</option>
+          <option value="POST">POST</option>
+          <option value="PUT">PUT</option>
+          <option value="PATCH">PATCH</option>
+          <option value="DELETE">DELETE</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="grid" style="grid-template-columns: 1fr 1fr;">
+      <div>
+        <label for="targetOrigin">Forwarded Origin (X-Target-Origin)</label>
+        <input id="targetOrigin" type="text" placeholder="https://example.com" />
+      </div>
+      <div>
+        <label for="targetReferer">Forwarded Referer (X-Target-Referer)</label>
+        <input id="targetReferer" type="text" placeholder="https://example.com/page" />
+      </div>
+    </div>
+
+    <label for="authHeader">Optional Authorization Header</label>
+    <input id="authHeader" type="text" placeholder="Bearer your_token_here" />
+
+    <label for="bodyInput">JSON Request Body (for POST / PUT / PATCH)</label>
+    <textarea id="bodyInput" rows="3" placeholder='{"key": "value"}'></textarea>
+
+    <div class="actions">
+      <button class="primary" id="sendBtn">Send Request</button>
+      <button class="secondary" id="copyBtn" type="button">Copy Output</button>
+    </div>
+
+    <div class="meta">
+      <span id="statusText">Status: —</span>
+      <span id="latencyText">Time: —</span>
+    </div>
+    <pre id="output">Response will appear here...</pre>
+  </div>
+
+  <script>
+    const proxyInput = document.getElementById("proxyUrl");
+    const sendBtn = document.getElementById("sendBtn");
+    const copyBtn = document.getElementById("copyBtn");
+    const output = document.getElementById("output");
+    const statusText = document.getElementById("statusText");
+    const latencyText = document.getElementById("latencyText");
+    const statusBadge = document.getElementById("statusBadge");
+
+    // Auto-fill Vercel origin when hosted, or localhost when opened from disk
+    proxyInput.value = window.location.origin.startsWith("http")
+      ? window.location.origin
+      : "http://localhost:3000";
+
+    copyBtn.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(output.textContent);
+      const prev = copyBtn.textContent;
+      copyBtn.textContent = "Copied!";
+      setTimeout(() => (copyBtn.textContent = prev), 1200);
+    });
+
+    sendBtn.addEventListener("click", async () => {
+      const proxyBase = proxyInput.value.trim().replace(/\/+$/, "");
+      const targetUrl = document.getElementById("targetUrl").value.trim();
+      const method = document.getElementById("method").value;
+      const targetOrigin = document.getElementById("targetOrigin").value.trim();
+      const targetReferer = document.getElementById("targetReferer").value.trim();
+      const authHeader = document.getElementById("authHeader").value.trim();
+      const rawBody = document.getElementById("bodyInput").value.trim();
+
+      if (!targetUrl) {
+        output.textContent = "Please enter a Target URL.";
+        return;
+      }
+
+      statusBadge.textContent = "Fetching...";
+      statusText.textContent = "Status: pending";
+      latencyText.textContent = "Time: —";
+      output.textContent = "Loading...";
+
+      const start = performance.now();
+
+      try {
+        const headers = {};
+        if (targetOrigin) headers["X-Target-Origin"] = targetOrigin;
+        if (targetReferer) headers["X-Target-Referer"] = targetReferer;
+        if (authHeader) headers["Authorization"] = authHeader;
+
+        const fetchOpts = { method, headers };
+
+        if (!["GET", "HEAD"].includes(method) && rawBody) {
+          headers["Content-Type"] = "application/json";
+          fetchOpts.body = rawBody;
+        }
+
+        const endpoint = `${proxyBase}/proxy?url=${encodeURIComponent(targetUrl)}`;
+        const response = await fetch(endpoint, fetchOpts);
+        const text = await response.text();
+        const elapsed = Math.round(performance.now() - start);
+
+        let formatted = text;
+        try {
+          formatted = JSON.stringify(JSON.parse(text), null, 2);
+        } catch {
+          // Leave non-JSON responses (HTML, plain text, XML) untouched
+        }
+
+        statusText.textContent = `Status: ${response.status} ${response.statusText}`;
+        latencyText.textContent = `Time: ${elapsed} ms`;
+        statusBadge.textContent = response.ok ? "OK" : `HTTP ${response.status}`;
+        output.textContent = formatted || "(Empty response body)";
+      } catch (err) {
+        const elapsed = Math.round(performance.now() - start);
+        statusText.textContent = "Status: Network Error";
+        latencyText.textContent = `Time: ${elapsed} ms`;
+        statusBadge.textContent = "Error";
+        output.textContent = `Error: ${err.message}`;
+      }
+    });
+  </script>
+</body>
+</html>
