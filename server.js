@@ -21,7 +21,7 @@ function setCorsHeaders(res) {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, X-Requested-With, X-Target-Origin, X-Target-Referer",
+      "Content-Type, Authorization, X-Requested-With, X-Target-Origin, X-Target-Referer, X-Naproxide-Target",
     "Access-Control-Expose-Headers": "*",
   });
 }
@@ -36,6 +36,15 @@ app.use((req, res, next) => {
 
 app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "index.html"));
+});
+
+app.get("/sw.js", (req, res) => {
+  res.set({
+    "Content-Type": "application/javascript; charset=utf-8",
+    "Cache-Control": "no-store, no-cache, must-revalidate",
+    "Service-Worker-Allowed": "/",
+  });
+  res.sendFile(path.join(__dirname, "public", "sw.js"));
 });
 
 app.get("/api/health", (req, res) => {
@@ -125,13 +134,11 @@ function rewriteCss(cssText, baseUrl) {
 }
 
 function rewriteHtml(htmlText, baseUrl) {
-  // Strip restrictive CSP / Referrer meta tags that block images or subresources
   let updated = htmlText.replace(
     /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi,
     ""
   );
 
-  // Rewrite standard + lazy-loaded image/logo/link attributes
   updated = updated.replace(
     /(\s(?:href|src|action|poster|data-src|data-lazy-src|data-original|data-bg|xlink:href)\s*=\s*)(["'])([\s\S]*?)\2/gi,
     (_full, attrPrefix, quote, urlVal) => {
@@ -140,7 +147,6 @@ function rewriteHtml(htmlText, baseUrl) {
     }
   );
 
-  // Rewrite srcset and data-srcset attributes (used heavily for responsive logos & images)
   updated = updated.replace(
     /(\s(?:srcset|data-srcset)\s*=\s*)(["'])([\s\S]*?)\2/gi,
     (_full, attrPrefix, quote, srcsetVal) => {
@@ -148,7 +154,6 @@ function rewriteHtml(htmlText, baseUrl) {
     }
   );
 
-  // Rewrite inline style="..." url(...)
   updated = updated.replace(
     /(\sstyle\s*=\s*)(["'])([\s\S]*?)\2/gi,
     (_full, attrPrefix, quote, styleVal) => {
@@ -156,7 +161,6 @@ function rewriteHtml(htmlText, baseUrl) {
     }
   );
 
-  // Rewrite <style>...</style> blocks
   updated = updated.replace(
     /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
     (_full, openTag, cssBlock, closeTag) => {
