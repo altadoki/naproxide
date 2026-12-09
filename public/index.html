@@ -29,10 +29,31 @@
       gap: 0.75rem;
     }
 
+    .top-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
     h1 {
       margin: 0;
       font-size: 1.4rem;
-      text-align: center;
+    }
+
+    .direct-link {
+      font-size: 0.85rem;
+      color: #93c5fd;
+      text-decoration: none;
+      padding: 0.35rem 0.65rem;
+      border: 1px solid #1e3a8a;
+      border-radius: 6px;
+      background: #0f172a;
+      display: none;
+    }
+
+    .direct-link:hover {
+      background: #172554;
     }
 
     .search-bar {
@@ -70,23 +91,47 @@
     }
 
     .status {
-      font-size: 0.85rem;
+      font-size: 0.88rem;
       color: #9ca3af;
-      min-height: 1.2em;
+      padding: 0.5rem 0.75rem;
+      border-radius: 8px;
+      background: #111827;
+      border: 1px solid #1f2937;
     }
 
-    iframe {
+    .status.error {
+      color: #fca5a5;
+      border-color: #7f1d1d;
+      background: #2a0d12;
+    }
+
+    .stage {
+      position: relative;
       width: 100%;
       height: 78vh;
       border: 1px solid #1f2937;
       border-radius: 10px;
+      overflow: hidden;
+      background: #ffffff;
+    }
+
+    iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
       background: #ffffff;
     }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1>Naproxide</h1>
+    <div class="top-bar">
+      <h1>Naproxide</h1>
+      <a id="directTabLink" class="direct-link" target="_blank" rel="noopener noreferrer">
+        Open Proxy URL in New Tab
+      </a>
+    </div>
 
     <form class="search-bar" id="urlForm">
       <input
@@ -99,8 +144,11 @@
       <button type="submit">Go</button>
     </form>
 
-    <div class="status" id="status"></div>
-    <iframe id="viewer" title="Naproxide Browser Frame"></iframe>
+    <div class="status" id="status">Enter a URL and press Go.</div>
+
+    <div class="stage">
+      <iframe id="viewer" title="Naproxide Browser Frame"></iframe>
+    </div>
   </div>
 
   <script>
@@ -108,10 +156,19 @@
     const input = document.getElementById("urlInput");
     const statusEl = document.getElementById("status");
     const viewer = document.getElementById("viewer");
+    const directTabLink = document.getElementById("directTabLink");
 
     const proxyBase = window.location.origin.startsWith("http")
       ? window.location.origin
       : "http://localhost:3000";
+
+    let loadTimer = null;
+    let activeProxyUrl = "";
+
+    function setStatus(message, isError = false) {
+      statusEl.textContent = message;
+      statusEl.classList.toggle("error", isError);
+    }
 
     function normalizeUrl(raw) {
       const trimmed = raw.trim();
@@ -120,24 +177,58 @@
       return `https://${trimmed}`;
     }
 
-    function openInProxy(targetUrl) {
+    async function loadUrl(targetUrl) {
+      clearTimeout(loadTimer);
       input.value = targetUrl;
-      statusEl.textContent = `Routing through proxy: ${targetUrl}`;
-      viewer.src = `${proxyBase}/proxy?url=${encodeURIComponent(targetUrl)}`;
+      activeProxyUrl = `${proxyBase}/proxy?url=${encodeURIComponent(targetUrl)}`;
+      directTabLink.href = activeProxyUrl;
+      directTabLink.style.display = "inline-block";
+
+      setStatus(`Checking ${targetUrl} through Naproxide...`);
+
+      // Quick probe so we report HTTP/proxy errors clearly instead of a silent blank frame
+      try {
+        const probe = await fetch(activeProxyUrl, { method: "GET" });
+        if (!probe.ok) {
+          const errText = await probe.text().catch(() => "");
+          setStatus(
+            `Proxy returned HTTP ${probe.status} ${probe.statusText}${errText ? ` — ${errText.slice(0, 140)}` : ""}`,
+            true
+          );
+          return;
+        }
+      } catch (err) {
+        setStatus(`Could not reach proxy (${activeProxyUrl}): ${err.message}`, true);
+        return;
+      }
+
+      setStatus(`Rendering ${targetUrl} in frame...`);
+      viewer.src = activeProxyUrl;
+
+      loadTimer = setTimeout(() => {
+        setStatus(
+          `Loaded request for ${targetUrl}. If the frame is blank, the site may block framing or require scripts/cookies outside an iframe.`,
+          false
+        );
+      }, 4000);
     }
+
+    viewer.addEventListener("load", () => {
+      clearTimeout(loadTimer);
+      if (!viewer.getAttribute("src")) return;
+      setStatus(`Loaded ${input.value} via Naproxide.`);
+    });
+
+    viewer.addEventListener("error", () => {
+      clearTimeout(loadTimer);
+      setStatus(`Frame failed to load ${input.value}. Try "Open Proxy URL in New Tab".`, true);
+    });
 
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       const targetUrl = normalizeUrl(input.value);
       if (!targetUrl) return;
-      openInProxy(targetUrl);
-    });
-
-    window.addEventListener("message", (event) => {
-      if (event.data && event.data.type === "naproxide:navigated" && event.data.url) {
-        input.value = event.data.url;
-        statusEl.textContent = `Viewing via proxy: ${event.data.url}`;
-      }
+      loadUrl(targetUrl);
     });
   </script>
 </body>
