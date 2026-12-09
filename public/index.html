@@ -18,7 +18,7 @@
       --glow: rgba(59, 130, 246, 0.35);
     }
 
-    * {
+    *, *::before, *::after {
       box-sizing: border-box;
     }
 
@@ -268,6 +268,19 @@
       return `https://${trimmed}`;
     }
 
+    // Matches decodeTargetParam() in server.js (UTF-8 -> base64url without '=' padding)
+    function encodeTargetParam(targetUrl) {
+      const utf8Bytes = new TextEncoder().encode(targetUrl);
+      let binary = "";
+      for (const byte of utf8Bytes) {
+        binary += String.fromCharCode(byte);
+      }
+      return btoa(binary)
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, "");
+    }
+
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const targetUrl = normalizeTarget(input.value);
@@ -277,9 +290,9 @@
       document.body.classList.add("launching");
       statusText.textContent = `Opening ${targetUrl}...`;
 
-      const destination = `${proxyBase}/proxy?url=${encodeURIComponent(targetUrl)}`;
+      const encodedTarget = encodeTargetParam(targetUrl);
+      const destination = `${proxyBase}/s/${encodedTarget}`;
 
-      // Short animation beat before full-screen top-level navigation
       setTimeout(() => {
         window.location.href = destination;
       }, 220);
