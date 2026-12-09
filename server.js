@@ -1,6 +1,5 @@
 import express from "express";
 import path from "node:path";
-import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 const app = express();
@@ -34,7 +33,6 @@ const CSS_IMPORT_RE = /@import\s+(['"])([^'"]+)\1/gi;
 
 const PROXY_URL_CACHE = new Map();
 const MAX_CACHE_SIZE = 5000;
-const UPSTREAM_TIMEOUT_MS = 12000;
 
 function cacheSet(map, key, value) {
   if (map.size >= MAX_CACHE_SIZE) {
@@ -391,7 +389,6 @@ function buildClientRuntimeHook(upstreamUrl) {
 
   function scheduleRewrite(node) {
     if (!node || node.nodeType !== 1) return;
-    if (node.dataset) node.dataset.naproxideDone = "";
     pendingNodes.add(node);
     if (!rafId) {
       rafId = requestAnimationFrame(flushPending);
@@ -400,14 +397,9 @@ function buildClientRuntimeHook(upstreamUrl) {
 
   const observer = new MutationObserver((mutations) => {
     for (let i = 0; i < mutations.length; i++) {
-      const m = mutations[i];
-      if (m.type === "attributes") {
-        scheduleRewrite(m.target);
-      } else {
-        const added = m.addedNodes;
-        for (let j = 0; j < added.length; j++) {
-          scheduleRewrite(added[j]);
-        }
+      const added = mutations[i].addedNodes;
+      for (let j = 0; j < added.length; j++) {
+        scheduleRewrite(added[j]);
       }
     }
   });
@@ -415,7 +407,6 @@ function buildClientRuntimeHook(upstreamUrl) {
   observer.observe(document.documentElement, {
     childList: true,
     subtree: true,
-    attributes: true,
   });
 
   if (document.readyState === "loading") {
@@ -545,7 +536,6 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     method: req.method,
     headers: forwardHeaders,
     redirect: "follow",
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   };
 
   if (!["GET", "HEAD"].includes(req.method)) {
@@ -562,9 +552,7 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     const upstream = await fetch(parsed.toString(), fetchOptions);
     const effectiveUrl = upstream.url || parsed.toString();
     const contentType = upstream.headers.get("content-type") || "";
-    const upstreamCacheControl = (
-      upstream.headers.get("cache-control") || ""
-    ).toLowerCase();
+    const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
 
     res.status(upstream.status);
     for (const [key, value] of upstream.headers.entries()) {
@@ -574,34 +562,19 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     }
 
     if (contentType.includes("text/html")) {
-      const html = Buffer.from(await upstream.arrayBuffer()).toString("utf8");
+      const html = bodyBuffer.toString("utf8");
       return res.send(rewriteHtml(html, effectiveUrl));
     }
 
-    if (
-      req.method === "GET" &&
-      upstream.status === 200 &&
-      !upstreamCacheControl.includes("no-store") &&
-      !upstreamCacheControl.includes("private")
-    ) {
-      res.setHeader("Cache-Control", "public, max-age=300");
-    }
-
     if (contentType.includes("text/css")) {
-      const css = Buffer.from(await upstream.arrayBuffer()).toString("utf8");
+      const css = bodyBuffer.toString("utf8");
       return res.send(rewriteCss(css, effectiveUrl));
     }
 
-    if (upstream.body) {
-      return Readable.fromWeb(upstream.body).pipe(res);
-    }
-
-    const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
     return res.send(bodyBuffer);
   } catch (err) {
-    const isTimeout = err && err.name === "TimeoutError";
-    return res.status(isTimeout ? 504 : 502).json({
-      error: isTimeout ? "Upstream request timed out" : "Failed to fetch target URL",
+    return res.status(502).json({
+      error: "Failed to fetch target URL",
       details: err.message,
     });
   }
