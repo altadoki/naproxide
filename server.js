@@ -32,6 +32,17 @@ app.get("/api/health", (req, res) => {
   res.status(200).json({ service: "naproxide", status: "ok" });
 });
 
+const BLOCKED_RESPONSE_HEADERS = new Set([
+  "x-frame-options",
+  "content-security-policy",
+  "content-security-policy-report-only",
+  "cross-origin-embedder-policy",
+  "cross-origin-opener-policy",
+  "content-encoding",
+  "content-length",
+  "transfer-encoding",
+]);
+
 app.all("/proxy", async (req, res) => {
   const targetUrl = req.query.url;
   if (!targetUrl) {
@@ -81,13 +92,12 @@ app.all("/proxy", async (req, res) => {
     const upstream = await fetch(parsed.toString(), fetchOptions);
     res.status(upstream.status);
 
-    const contentType = upstream.headers.get("content-type");
-    if (contentType) res.set("Content-Type", contentType);
+    for (const [key, value] of upstream.headers.entries()) {
+      if (!BLOCKED_RESPONSE_HEADERS.has(key.toLowerCase())) {
+        res.setHeader(key, value);
+      }
+    }
 
-    const cacheControl = upstream.headers.get("cache-control");
-    if (cacheControl) res.set("Cache-Control", cacheControl);
-
-    // Strip frame-blocking headers so iframe embedding isn't blocked
     if (!upstream.body) {
       return res.end();
     }
