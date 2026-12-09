@@ -133,14 +133,11 @@ function rewriteCss(cssText, baseUrl) {
   return updated;
 }
 
-// Conservative JS rewrite for common quoted fetch/XHR/location/root-relative strings
 function rewriteJs(jsText, baseUrl) {
-  // Don't double-rewrite our own injected hook block
   if (jsText.includes('data-naproxide-hook="1"')) {
     return jsText;
   }
 
-  // Rewrite quoted absolute http(s) URLs or protocol-relative // URLs
   let updated = jsText.replace(
     /(["'])(https?:\/\/[^"'\s<>]+|\/\/[^"'\s<>]+)\1/g,
     (_full, quote, urlVal) => {
@@ -149,7 +146,6 @@ function rewriteJs(jsText, baseUrl) {
     }
   );
 
-  // Rewrite common fetch("...") / fetch('...') / location.href = "..." patterns
   updated = updated.replace(
     /(\bfetch\s*\(\s*)(["'])(\/[^"'\s<>]+)\2/g,
     (_full, prefix, quote, relPath) => {
@@ -210,6 +206,51 @@ function buildClientRuntimeHook(upstreamUrl) {
     return window.location.origin + "/s/" + toB64Url(resolved);
   }
 
+  function rewriteSrcsetVal(val) {
+    if (typeof val !== "string") return val;
+    return val
+      .split(",")
+      .map((part) => {
+        const trimmed = part.trim();
+        if (!trimmed) return trimmed;
+        const m = trimmed.match(/^(\\S+)(\\s+.*)?$/);
+        if (!m) return trimmed;
+        return \`\${resolveProxy(m[1])}\${m[2] || ""}\`;
+      })
+      .join(", ");
+  }
+
+  function rewriteElementAttrs(el) {
+    if (!el || !el.getAttributeNames) return;
+    for (const attr of el.getAttributeNames()) {
+      const val = el.getAttribute(attr);
+      if (!val || typeof val !== "string") continue;
+
+      if (attr === "srcset" || attr === "data-srcset") {
+        const rewritten = rewriteSrcsetVal(val);
+        if (rewritten !== val) el.setAttribute(attr, rewritten);
+        continue;
+      }
+
+      const looksLikeUrlAttr =
+        attr === "src" ||
+        attr === "href" ||
+        attr === "poster" ||
+        attr === "action" ||
+        attr === "xlink:href" ||
+        (attr.startsWith("data-") &&
+          (/(src|url|href|img|image|bg|hero|poster|media)/i.test(attr) ||
+            /^(\\/|https?:\\/\\/|\\/\\/)/.test(val.trim())));
+
+      if (looksLikeUrlAttr) {
+        const proxied = resolveProxy(val);
+        if (typeof proxied === "string" && proxied !== val) {
+          el.setAttribute(attr, proxied);
+        }
+      }
+    }
+  }
+
   function reportUrl(upstreamTarget) {
     try {
       if (window.parent && window.parent !== window) {
@@ -222,6 +263,29 @@ function buildClientRuntimeHook(upstreamUrl) {
   }
 
   reportUrl(UPSTREAM_BASE);
+
+  // Hook HTMLImageElement.prototype.src and srcset setters
+  const imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
+  if (imgSrcDesc && imgSrcDesc.set) {
+    Object.defineProperty(HTMLImageElement.prototype, "src", {
+      get: imgSrcDesc.get,
+      set(val) {
+        return imgSrcDesc.set.call(this, resolveProxy(val));
+      },
+      configurable: true,
+    });
+  }
+
+  const imgSrcsetDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "srcset");
+  if (imgSrcsetDesc && imgSrcsetDesc.set) {
+    Object.defineProperty(HTMLImageElement.prototype, "srcset", {
+      get: imgSrcsetDesc.get,
+      set(val) {
+        return imgSrcsetDesc.set.call(this, rewriteSrcsetVal(val));
+      },
+      configurable: true,
+    });
+  }
 
   const origFetch = window.fetch.bind(window);
   window.fetch = function(input, init) {
@@ -269,25 +333,40 @@ function buildClientRuntimeHook(upstreamUrl) {
     return origReplaceState(state, title, url);
   };
 
-  document.addEventListener("submit", (e) => {
-    const form = e.target;
-    if (!form || !(form instanceof HTMLFormElement)) return;
+  function handleFormNavigation(form) {
     const method = (form.getAttribute("method") || "GET").toUpperCase();
     const rawAction = form.getAttribute("action") || UPSTREAM_BASE;
     const baseTarget = resolveUpstream(rawAction) || UPSTREAM_BASE;
+    const params = new URLSearchParams(new FormData(form));
 
     if (method === "GET") {
-      e.preventDefault();
-      const params = new URLSearchParams(new FormData(form));
       const targetUrl = new URL(baseTarget);
       for (const [k, v] of params.entries()) {
         targetUrl.searchParams.set(k, v);
       }
-      window.location.href = resolveProxy(targetUrl.toString());
-    } else {
-      form.setAttribute("action", resolveProxy(baseTarget));
+      const fullTarget = targetUrl.toString();
+      reportUrl(fullTarget);
+      window.location.href = resolveProxy(fullTarget);
+      return true;
+    }
+
+    form.setAttribute("action", resolveProxy(baseTarget));
+    return false;
+  }
+
+  document.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (!form || !(form instanceof HTMLFormElement)) return;
+    if (handleFormNavigation(form)) {
+      e.preventDefault();
     }
   }, true);
+
+  const origFormSubmit = HTMLFormElement.prototype.submit;
+  HTMLFormElement.prototype.submit = function() {
+    if (handleFormNavigation(this)) return;
+    return origFormSubmit.call(this);
+  };
 
   document.addEventListener("click", (e) => {
     const anchor = e.target && e.target.closest ? e.target.closest("a[href]") : null;
@@ -305,24 +384,32 @@ function buildClientRuntimeHook(upstreamUrl) {
 
   const observer = new MutationObserver((mutations) => {
     for (const m of mutations) {
-      for (const node of m.addedNodes) {
+      if (m.type === "attributes" && m.target && m.target.nodeType === 1) {
+        rewriteElementAttrs(m.target);
+      }
+      for (const node of m.addedNodes || []) {
         if (!node || node.nodeType !== 1) continue;
-        const targets = [node, ...(node.querySelectorAll ? node.querySelectorAll("[src],[href],[poster]") : [])];
-        for (const el of targets) {
-          for (const attr of ["src", "href", "poster"]) {
-            if (el.hasAttribute && el.hasAttribute(attr)) {
-              const val = el.getAttribute(attr);
-              const proxied = resolveProxy(val);
-              if (typeof proxied === "string" && proxied !== val) {
-                el.setAttribute(attr, proxied);
-              }
-            }
+        rewriteElementAttrs(node);
+        if (node.querySelectorAll) {
+          for (const child of node.querySelectorAll("*")) {
+            rewriteElementAttrs(child);
           }
         }
       }
     }
   });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+  });
+
+  document.addEventListener("DOMContentLoaded", () => {
+    for (const el of document.querySelectorAll("*")) {
+      rewriteElementAttrs(el);
+    }
+  });
 })();
 </script>`;
 }
@@ -378,7 +465,6 @@ function rewriteHtml(htmlText, baseUrl) {
     }
   );
 
-  // Rewrite inline <script> blocks (skipping JSON/LD or our own hook)
   updated = updated.replace(
     /(<script\b(?![^>]*\btype\s*=\s*["']?(?:application\/json|application\/ld\+json|importmap)["']?)[^>]*>)([\s\S]*?)(<\/script>)/gi,
     (_full, openTag, jsBlock, closeTag) => {
@@ -403,6 +489,30 @@ function isJavaScriptContentType(contentType) {
   return /(?:application|text)\/(?:x-)?(?:javascript|ecmascript|module)/i.test(
     contentType
   );
+}
+
+function attachIncomingQueryParams(decodedUrl, reqQuery) {
+  if (!reqQuery || typeof reqQuery !== "object") return decodedUrl;
+  const keys = Object.keys(reqQuery);
+  if (keys.length === 0) return decodedUrl;
+
+  try {
+    const target = new URL(decodedUrl);
+    for (const key of keys) {
+      const val = reqQuery[key];
+      if (Array.isArray(val)) {
+        target.searchParams.delete(key);
+        for (const item of val) {
+          target.searchParams.append(key, String(item));
+        }
+      } else if (val !== undefined) {
+        target.searchParams.set(key, String(val));
+      }
+    }
+    return target.toString();
+  } catch {
+    return decodedUrl;
+  }
 }
 
 async function handleProxyRequest(req, res, rawTargetUrl) {
@@ -481,7 +591,6 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
       return res.send(rewriteJs(js, effectiveUrl));
     }
 
-    // Stream binary/other payloads directly without buffering the entire body in RAM
     if (upstream.body) {
       return Readable.fromWeb(upstream.body).pipe(res);
     }
@@ -501,7 +610,8 @@ app.all("/s/:encoded", async (req, res) => {
   if (!decodedUrl) {
     return res.status(400).json({ error: "Invalid encoded target" });
   }
-  return handleProxyRequest(req, res, decodedUrl);
+  const mergedUrl = attachIncomingQueryParams(decodedUrl, req.query);
+  return handleProxyRequest(req, res, mergedUrl);
 });
 
 app.all("/proxy", async (req, res) => {
