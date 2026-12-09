@@ -63,19 +63,26 @@ function encodeTargetParam(targetUrl) {
     .replace(/=+$/, "");
 }
 
+function decodeHtmlEntities(str) {
+  return str
+    .replace(/&amp;/gi, "&")
+    .replace(/&#38;/g, "&")
+    .replace(/&quot;/gi, '"');
+}
+
 function toProxyUrl(rawRef, baseUrl) {
   if (!rawRef) return rawRef;
-  const trimmed = rawRef.trim();
+  const cleaned = decodeHtmlEntities(rawRef.trim());
   if (
-    !trimmed ||
-    trimmed.startsWith("#") ||
-    /^(data:|blob:|javascript:|mailto:|tel:)/i.test(trimmed)
+    !cleaned ||
+    cleaned.startsWith("#") ||
+    /^(data:|blob:|javascript:|mailto:|tel:)/i.test(cleaned)
   ) {
     return rawRef;
   }
 
   try {
-    const resolved = new URL(trimmed, baseUrl).toString();
+    const resolved = new URL(cleaned, baseUrl).toString();
     if (!/^https?:/i.test(resolved)) return rawRef;
     return `/s/${encodeTargetParam(resolved)}`;
   } catch {
@@ -98,7 +105,6 @@ function rewriteSrcset(srcsetValue, baseUrl) {
 }
 
 function rewriteCss(cssText, baseUrl) {
-  // Rewrite url(...)
   let updated = cssText.replace(
     /url\(\s*(['"]?)([^'"()]+)\1\s*\)/gi,
     (_full, quote, urlVal) => {
@@ -107,7 +113,6 @@ function rewriteCss(cssText, baseUrl) {
     }
   );
 
-  // Rewrite @import "..." or @import '...'
   updated = updated.replace(
     /@import\s+(['"])([^'"]+)\1/gi,
     (_full, quote, urlVal) => {
@@ -120,18 +125,24 @@ function rewriteCss(cssText, baseUrl) {
 }
 
 function rewriteHtml(htmlText, baseUrl) {
-  // Rewrite href, src, action, poster attributes
+  // Strip restrictive CSP / Referrer meta tags that block images or subresources
   let updated = htmlText.replace(
-    /(\s(?:href|src|action|poster)\s*=\s*)(["'])([\s\S]*?)\2/gi,
+    /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi,
+    ""
+  );
+
+  // Rewrite standard + lazy-loaded image/logo/link attributes
+  updated = updated.replace(
+    /(\s(?:href|src|action|poster|data-src|data-lazy-src|data-original|data-bg|xlink:href)\s*=\s*)(["'])([\s\S]*?)\2/gi,
     (_full, attrPrefix, quote, urlVal) => {
       const proxied = toProxyUrl(urlVal, baseUrl);
       return `${attrPrefix}${quote}${proxied}${quote}`;
     }
   );
 
-  // Rewrite srcset attributes
+  // Rewrite srcset and data-srcset attributes (used heavily for responsive logos & images)
   updated = updated.replace(
-    /(\ssrcset\s*=\s*)(["'])([\s\S]*?)\2/gi,
+    /(\s(?:srcset|data-srcset)\s*=\s*)(["'])([\s\S]*?)\2/gi,
     (_full, attrPrefix, quote, srcsetVal) => {
       return `${attrPrefix}${quote}${rewriteSrcset(srcsetVal, baseUrl)}${quote}`;
     }
@@ -179,6 +190,7 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
       req.header("user-agent") ||
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     Accept: req.header("accept") || "*/*",
+    Referer: req.header("x-target-referer") || `${parsed.origin}/`,
   };
 
   for (const h of ["content-type", "authorization", "range"]) {
@@ -186,9 +198,6 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
   }
   if (req.header("x-target-origin")) {
     forwardHeaders["Origin"] = req.header("x-target-origin");
-  }
-  if (req.header("x-target-referer")) {
-    forwardHeaders["Referer"] = req.header("x-target-referer");
   }
 
   const fetchOptions = {
