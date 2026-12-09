@@ -1,12 +1,10 @@
 import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Readable } from "node:stream";
 
 const app = express();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-app.use(express.json({ limit: "2mb" }));
-app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 
 function setCorsHeaders(res) {
   res.set({
@@ -18,7 +16,6 @@ function setCorsHeaders(res) {
   });
 }
 
-// Preflight handler
 app.use((req, res, next) => {
   setCorsHeaders(res);
   if (req.method === "OPTIONS") {
@@ -27,141 +24,14 @@ app.use((req, res, next) => {
   next();
 });
 
-// Serve Naproxide UI on /
 app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
-// Status route
 app.get("/api/health", (req, res) => {
-  res.status(200).json({
-    service: "naproxide",
-    status: "ok",
-    usage: "GET or POST /proxy?url=https://...",
-  });
+  res.status(200).json({ service: "naproxide", status: "ok" });
 });
 
-function toProxyUrl(rawUrl, baseUrl) {
-  if (!rawUrl) return rawUrl;
-  const trimmed = rawUrl.trim();
-  if (
-    !trimmed ||
-    trimmed.startsWith("#") ||
-    /^(javascript|data|mailto|tel|blob):/i.test(trimmed)
-  ) {
-    return rawUrl;
-  }
-
-  try {
-    const resolved = new URL(trimmed, baseUrl).toString();
-    if (!/^https?:/i.test(resolved)) return rawUrl;
-    return `/proxy?url=${encodeURIComponent(resolved)}`;
-  } catch {
-    return rawUrl;
-  }
-}
-
-function rewriteCssUrls(css, baseUrl) {
-  return css.replace(/url\(\s*(['"]?)([^'"()]+)\1\s*\)/gi, (match, quote, urlVal) => {
-    const proxied = toProxyUrl(urlVal, baseUrl);
-    if (proxied === urlVal) return match;
-    return `url(${quote}${proxied}${quote})`;
-  });
-}
-
-function createBridgeScript(targetUrl) {
-  const safeTarget = JSON.stringify(targetUrl);
-  return `<script>
-(function() {
-  const currentTargetUrl = ${safeTarget};
-
-  try {
-    window.parent.postMessage({ type: "naproxide:navigated", url: currentTargetUrl }, "*");
-  } catch (_) {}
-
-  function resolveToProxy(input) {
-    if (!input || typeof input !== "string") return input;
-    const trimmed = input.trim();
-    if (!trimmed || trimmed.startsWith("#") || /^(javascript|data|mailto|tel|blob):/i.test(trimmed)) {
-      return input;
-    }
-    if (trimmed.startsWith("/proxy?url=")) return trimmed;
-    try {
-      const abs = new URL(trimmed, currentTargetUrl).toString();
-      if (!/^https?:/i.test(abs)) return input;
-      return "/proxy?url=" + encodeURIComponent(abs);
-    } catch (_) {
-      return input;
-    }
-  }
-
-  // Intercept link clicks so every page navigation goes through /proxy
-  document.addEventListener("click", (e) => {
-    const anchor = e.target.closest("a[href]");
-    if (!anchor) return;
-    const href = anchor.getAttribute("href");
-    const proxied = resolveToProxy(href);
-    if (proxied && proxied !== href) {
-      e.preventDefault();
-      window.location.href = proxied;
-    }
-  }, true);
-
-  // Intercept form submissions
-  document.addEventListener("submit", (e) => {
-    const form = e.target;
-    if (!(form instanceof HTMLFormElement)) return;
-    const action = form.getAttribute("action") || currentTargetUrl;
-    const proxiedAction = resolveToProxy(action);
-    if (proxiedAction) {
-      form.setAttribute("action", proxiedAction);
-    }
-  }, true);
-
-  // Route native fetch() calls through /proxy when needed
-  if (typeof window.fetch === "function") {
-    const origFetch = window.fetch.bind(window);
-    window.fetch = function(input, init) {
-      if (typeof input === "string") {
-        return origFetch(resolveToProxy(input), init);
-      }
-      if (input && typeof input.url === "string") {
-        const proxiedUrl = resolveToProxy(input.url);
-        if (proxiedUrl !== input.url) {
-          return origFetch(new Request(proxiedUrl, input), init);
-        }
-      }
-      return origFetch(input, init);
-    };
-  }
-})();
-</script>`;
-}
-
-function rewriteHtml(html, baseUrl) {
-  // Rewrite inline style url(...)
-  let out = rewriteCssUrls(html, baseUrl);
-
-  // Rewrite common HTML attributes that load pages/assets
-  out = out.replace(
-    /\b(href|src|action|poster|data)=(["'])([^"']*)\2/gi,
-    (match, attr, quote, val) => {
-      const proxied = toProxyUrl(val, baseUrl);
-      return `${attr}=${quote}${proxied}${quote}`;
-    }
-  );
-
-  const bridge = createBridgeScript(baseUrl);
-  if (/<head(\s[^>]*)?>/i.test(out)) {
-    out = out.replace(/<head(\s[^>]*)?>/i, (m) => `${m}\n${bridge}`);
-  } else {
-    out = `${bridge}\n${out}`;
-  }
-
-  return out;
-}
-
-// Main proxy route
 app.all("/proxy", async (req, res) => {
   const targetUrl = req.query.url;
   if (!targetUrl) {
@@ -176,9 +46,7 @@ app.all("/proxy", async (req, res) => {
   }
 
   if (!["http:", "https:"].includes(parsed.protocol)) {
-    return res
-      .status(400)
-      .json({ error: "Only http and https URLs are allowed" });
+    return res.status(400).json({ error: "Only http and https are allowed" });
   }
 
   const forwardHeaders = {
@@ -188,11 +56,8 @@ app.all("/proxy", async (req, res) => {
     Accept: req.header("accept") || "*/*",
   };
 
-  if (req.header("content-type")) {
-    forwardHeaders["Content-Type"] = req.header("content-type");
-  }
-  if (req.header("authorization")) {
-    forwardHeaders["Authorization"] = req.header("authorization");
+  for (const h of ["content-type", "authorization", "range"]) {
+    if (req.header(h)) forwardHeaders[h] = req.header(h);
   }
   if (req.header("x-target-origin")) {
     forwardHeaders["Origin"] = req.header("x-target-origin");
@@ -207,37 +72,34 @@ app.all("/proxy", async (req, res) => {
     redirect: "follow",
   };
 
-  if (!["GET", "HEAD"].includes(req.method) && req.body !== undefined) {
-    fetchOptions.body =
-      typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+  if (!["GET", "HEAD"].includes(req.method)) {
+    fetchOptions.body = Readable.toWeb(req);
+    fetchOptions.duplex = "half";
   }
 
   try {
     const upstream = await fetch(parsed.toString(), fetchOptions);
-    const finalUrl = upstream.url || parsed.toString();
-    const contentType =
-      upstream.headers.get("content-type") || "application/octet-stream";
+    res.status(upstream.status);
 
-    res.set("Content-Type", contentType);
-    // Intentionally do not forward X-Frame-Options or CSP frame-ancestors
+    const contentType = upstream.headers.get("content-type");
+    if (contentType) res.set("Content-Type", contentType);
 
-    if (contentType.includes("text/html")) {
-      const rawHtml = await upstream.text();
-      return res.status(upstream.status).send(rewriteHtml(rawHtml, finalUrl));
+    const cacheControl = upstream.headers.get("cache-control");
+    if (cacheControl) res.set("Cache-Control", cacheControl);
+
+    // Strip frame-blocking headers so iframe embedding isn't blocked
+    if (!upstream.body) {
+      return res.end();
     }
 
-    if (contentType.includes("text/css")) {
-      const rawCss = await upstream.text();
-      return res.status(upstream.status).send(rewriteCssUrls(rawCss, finalUrl));
-    }
-
-    const buffer = Buffer.from(await upstream.arrayBuffer());
-    return res.status(upstream.status).send(buffer);
+    Readable.fromWeb(upstream.body).pipe(res);
   } catch (err) {
-    return res.status(502).json({
-      error: "Failed to fetch target URL",
-      details: err.message,
-    });
+    if (!res.headersSent) {
+      res.status(502).json({
+        error: "Failed to fetch target URL",
+        details: err.message,
+      });
+    }
   }
 });
 
