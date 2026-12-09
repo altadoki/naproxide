@@ -54,7 +54,7 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 1.25rem;
+      gap: 1.15rem;
       animation: floatIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
       transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
     }
@@ -95,6 +95,35 @@
       overflow: hidden;
     }
 
+    .mode-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.28rem;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+    }
+
+    .mode-btn {
+      border: 0;
+      border-radius: 999px;
+      padding: 0.42rem 0.95rem;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--muted);
+      background: transparent;
+      cursor: pointer;
+      transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .mode-btn.active {
+      color: #ffffff;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.38);
+    }
+
     .search-shell {
       position: relative;
       width: 100%;
@@ -110,8 +139,7 @@
       transition:
         transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
         border-color 0.25s ease,
-        box-shadow 0.28s ease,
-        max-width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+        box-shadow 0.28s ease;
     }
 
     .search-shell:focus-within {
@@ -166,7 +194,7 @@
       display: flex;
       align-items: center;
       gap: 0.55rem;
-      opacity: 0.9;
+      opacity: 0.92;
       transition: opacity 0.25s ease;
     }
 
@@ -233,6 +261,15 @@
     <div class="launcher">
       <h1 class="brand">Naproxide</h1>
 
+      <div class="mode-switch" role="group" aria-label="Proxy mode">
+        <button type="button" class="mode-btn active" id="swModeBtn" data-mode="sw">
+          Service Worker
+        </button>
+        <button type="button" class="mode-btn" id="nodeModeBtn" data-mode="node">
+          Node JS
+        </button>
+      </div>
+
       <form class="search-shell" id="proxyForm" autocomplete="off">
         <input
           id="urlInput"
@@ -247,19 +284,25 @@
 
       <div class="status" id="statusWrap">
         <span class="spinner" aria-hidden="true"></span>
-        <span id="statusText">Enter a destination URL to launch full screen.</span>
+        <span id="statusText">Service Worker mode active. Enter a destination URL.</span>
       </div>
     </div>
   </main>
 
   <script>
+    const MODE_STORAGE_KEY = "naproxide_proxy_mode";
     const form = document.getElementById("proxyForm");
     const input = document.getElementById("urlInput");
     const statusText = document.getElementById("statusText");
+    const swModeBtn = document.getElementById("swModeBtn");
+    const nodeModeBtn = document.getElementById("nodeModeBtn");
 
     const proxyBase = window.location.origin.startsWith("http")
       ? window.location.origin
       : "http://localhost:3000";
+
+    let currentMode =
+      localStorage.getItem(MODE_STORAGE_KEY) === "node" ? "node" : "sw";
 
     function normalizeTarget(raw) {
       const trimmed = raw.trim();
@@ -268,7 +311,6 @@
       return `https://${trimmed}`;
     }
 
-    // Matches decodeTargetParam() in server.js (UTF-8 -> base64url without '=' padding)
     function encodeTargetParam(targetUrl) {
       const utf8Bytes = new TextEncoder().encode(targetUrl);
       let binary = "";
@@ -281,14 +323,80 @@
         .replace(/=+$/, "");
     }
 
-    form.addEventListener("submit", (event) => {
+    async function ensureServiceWorker(targetUrl = "") {
+      if (!("serviceWorker" in navigator)) {
+        return false;
+      }
+      const reg = await navigator.serviceWorker.register("/sw.js", {
+        scope: "/",
+      });
+      await navigator.serviceWorker.ready;
+      const worker = reg.active || navigator.serviceWorker.controller;
+      if (worker && targetUrl) {
+        worker.postMessage({ type: "SET_TARGET", targetUrl });
+      }
+      return true;
+    }
+
+    async function disableServiceWorker() {
+      if (!("serviceWorker" in navigator)) return;
+      const regs = await navigator.serviceWorker.getRegistrations();
+      for (const reg of regs) {
+        if (reg.active) {
+          reg.active.postMessage({ type: "CLEAR_TARGET" });
+        }
+        await reg.unregister();
+      }
+    }
+
+    async function applyMode(mode, updateStatus = true) {
+      currentMode = mode === "node" ? "node" : "sw";
+      localStorage.setItem(MODE_STORAGE_KEY, currentMode);
+
+      swModeBtn.classList.toggle("active", currentMode === "sw");
+      nodeModeBtn.classList.toggle("active", currentMode === "node");
+
+      if (currentMode === "sw") {
+        if (updateStatus) {
+          statusText.textContent = "Activating Service Worker...";
+        }
+        const ok = await ensureServiceWorker();
+        if (updateStatus) {
+          statusText.textContent = ok
+            ? "Service Worker mode active. Enter a destination URL."
+            : "Service Worker unsupported here; using Node JS proxy.";
+        }
+      } else {
+        if (updateStatus) {
+          statusText.textContent = "Switching to Node JS mode...";
+        }
+        await disableServiceWorker();
+        if (updateStatus) {
+          statusText.textContent =
+            "Node JS mode active (server rewrite). Enter a destination URL.";
+        }
+      }
+    }
+
+    swModeBtn.addEventListener("click", () => applyMode("sw", true));
+    nodeModeBtn.addEventListener("click", () => applyMode("node", true));
+
+    form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const targetUrl = normalizeTarget(input.value);
       if (!targetUrl) return;
 
       input.value = targetUrl;
       document.body.classList.add("launching");
-      statusText.textContent = `Opening ${targetUrl}...`;
+      statusText.textContent = `Opening ${targetUrl} (${
+        currentMode === "sw" ? "Service Worker" : "Node JS"
+      })...`;
+
+      if (currentMode === "sw") {
+        await ensureServiceWorker(targetUrl);
+      } else {
+        await disableServiceWorker();
+      }
 
       const encodedTarget = encodeTargetParam(targetUrl);
       const destination = `${proxyBase}/s/${encodedTarget}`;
@@ -297,6 +405,8 @@
         window.location.href = destination;
       }, 220);
     });
+
+    applyMode(currentMode, true);
   </script>
 </body>
 </html>
