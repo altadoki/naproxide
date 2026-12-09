@@ -29,20 +29,12 @@ const SRCSET_ATTR_RE =
   /(\s(?:srcset|data-srcset)\s*=\s*)(["'])([\s\S]*?)\2/gi;
 const STYLE_ATTR_RE = /(\sstyle\s*=\s*)(["'])([\s\S]*?)\2/gi;
 const STYLE_TAG_RE = /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi;
-const SCRIPT_TAG_RE =
-  /(<script\b(?![^>]*\btype\s*=\s*["']?(?:application\/json|application\/ld\+json|importmap)["']?)[^>]*>)([\s\S]*?)(<\/script>)/gi;
 const CSS_URL_RE = /url\(\s*(['"]?)([^'"()]+)\1\s*\)/gi;
 const CSS_IMPORT_RE = /@import\s+(['"])([^'"]+)\1/gi;
-const JS_ABS_URL_RE = /(["'])(https?:\/\/[^"'\s<>]+|\/\/[^"'\s<>]+)\1/g;
-const JS_FETCH_REL_RE = /(\bfetch\s*\(\s*)(["'])(\/[^"'\s<>]+)\2/g;
-const JS_LOC_REL_RE =
-  /(\b(?:window\.)?location(?:\.href)?\s*=\s*)(["'])(\/[^"'\s<>]+)\2/g;
-const JS_CONTENT_TYPE_RE =
-  /(?:application|text)\/(?:x-)?(?:javascript|ecmascript|module)/i;
 
-// Bounded caches to avoid repeating URL parsing and base64 encoding
 const PROXY_URL_CACHE = new Map();
 const MAX_CACHE_SIZE = 5000;
+const UPSTREAM_TIMEOUT_MS = 12000;
 
 function cacheSet(map, key, value) {
   if (map.size >= MAX_CACHE_SIZE) {
@@ -119,11 +111,7 @@ function toProxyUrl(rawRef, baseUrl) {
   if (cached !== undefined) return cached;
 
   const cleaned = normalizeInputRef(rawRef);
-  if (
-    !cleaned ||
-    cleaned.startsWith("#") ||
-    SKIP_SCHEME_RE.test(cleaned)
-  ) {
+  if (!cleaned || cleaned.startsWith("#") || SKIP_SCHEME_RE.test(cleaned)) {
     return cacheSet(PROXY_URL_CACHE, cacheKey, rawRef);
   }
 
@@ -166,27 +154,6 @@ function rewriteCss(cssText, baseUrl) {
     })
     .replace(CSS_IMPORT_RE, (_full, quote, urlVal) => {
       return `@import ${quote}${toProxyUrl(urlVal, baseUrl)}${quote}`;
-    });
-}
-
-function rewriteJs(jsText, baseUrl) {
-  if (jsText.includes('data-naproxide-hook="1"')) {
-    return jsText;
-  }
-
-  JS_ABS_URL_RE.lastIndex = 0;
-  JS_FETCH_REL_RE.lastIndex = 0;
-  JS_LOC_REL_RE.lastIndex = 0;
-
-  return jsText
-    .replace(JS_ABS_URL_RE, (_full, quote, urlVal) => {
-      return `${quote}${toProxyUrl(urlVal, baseUrl)}${quote}`;
-    })
-    .replace(JS_FETCH_REL_RE, (_full, prefix, quote, relPath) => {
-      return `${prefix}${quote}${toProxyUrl(relPath, baseUrl)}${quote}`;
-    })
-    .replace(JS_LOC_REL_RE, (_full, prefix, quote, relPath) => {
-      return `${prefix}${quote}${toProxyUrl(relPath, baseUrl)}${quote}`;
     });
 }
 
@@ -254,7 +221,7 @@ function buildClientRuntimeHook(upstreamUrl) {
   }
 
   function rewriteElementAttrs(el) {
-    if (!el || !el.getAttributeNames || el.dataset && el.dataset.naproxideDone === "1") {
+    if (!el || !el.getAttributeNames || (el.dataset && el.dataset.naproxideDone === "1")) {
       return;
     }
     for (const attr of el.getAttributeNames()) {
@@ -482,7 +449,6 @@ function rewriteHtml(htmlText, baseUrl) {
   SRCSET_ATTR_RE.lastIndex = 0;
   STYLE_ATTR_RE.lastIndex = 0;
   STYLE_TAG_RE.lastIndex = 0;
-  SCRIPT_TAG_RE.lastIndex = 0;
 
   let updated = htmlText
     .replace(CSP_META_RE, "")
@@ -502,12 +468,6 @@ function rewriteHtml(htmlText, baseUrl) {
     })
     .replace(STYLE_TAG_RE, (_full, openTag, cssBlock, closeTag) => {
       return `${openTag}${rewriteCss(cssBlock, effectiveBase)}${closeTag}`;
-    })
-    .replace(SCRIPT_TAG_RE, (_full, openTag, jsBlock, closeTag) => {
-      if (!jsBlock.trim() || openTag.includes("data-naproxide-hook")) {
-        return `${openTag}${jsBlock}${closeTag}`;
-      }
-      return `${openTag}${rewriteJs(jsBlock, effectiveBase)}${closeTag}`;
     });
 
   const hook = buildClientRuntimeHook(effectiveBase);
@@ -515,8 +475,7 @@ function rewriteHtml(htmlText, baseUrl) {
   if (headIdx !== -1) {
     const closeBracket = updated.indexOf(">", headIdx);
     if (closeBracket !== -1) {
-      updated = `${updated.slice(0, closeBracket + 1)}\n${hook}${updated.slice(closeBracket + 1)}`;
-      return updated;
+      return `${updated.slice(0, closeBracket + 1)}\n${hook}${updated.slice(closeBracket + 1)}`;
     }
   }
 
@@ -586,6 +545,7 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     method: req.method,
     headers: forwardHeaders,
     redirect: "follow",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   };
 
   if (!["GET", "HEAD"].includes(req.method)) {
@@ -602,6 +562,9 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     const upstream = await fetch(parsed.toString(), fetchOptions);
     const effectiveUrl = upstream.url || parsed.toString();
     const contentType = upstream.headers.get("content-type") || "";
+    const upstreamCacheControl = (
+      upstream.headers.get("cache-control") || ""
+    ).toLowerCase();
 
     res.status(upstream.status);
     for (const [key, value] of upstream.headers.entries()) {
@@ -615,14 +578,18 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
       return res.send(rewriteHtml(html, effectiveUrl));
     }
 
+    if (
+      req.method === "GET" &&
+      upstream.status === 200 &&
+      !upstreamCacheControl.includes("no-store") &&
+      !upstreamCacheControl.includes("private")
+    ) {
+      res.setHeader("Cache-Control", "public, max-age=300");
+    }
+
     if (contentType.includes("text/css")) {
       const css = Buffer.from(await upstream.arrayBuffer()).toString("utf8");
       return res.send(rewriteCss(css, effectiveUrl));
-    }
-
-    if (JS_CONTENT_TYPE_RE.test(contentType)) {
-      const js = Buffer.from(await upstream.arrayBuffer()).toString("utf8");
-      return res.send(rewriteJs(js, effectiveUrl));
     }
 
     if (upstream.body) {
@@ -632,8 +599,9 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
     return res.send(bodyBuffer);
   } catch (err) {
-    return res.status(502).json({
-      error: "Failed to fetch target URL",
+    const isTimeout = err && err.name === "TimeoutError";
+    return res.status(isTimeout ? 504 : 502).json({
+      error: isTimeout ? "Upstream request timed out" : "Failed to fetch target URL",
       details: err.message,
     });
   }
