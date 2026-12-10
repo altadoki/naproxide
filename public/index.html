@@ -6,18 +6,16 @@
   <title>Naproxide</title>
   <style>
     :root {
-      --bg-0: #050811;
-      --bg-1: #0b1222;
-      --panel: rgba(15, 23, 42, 0.82);
-      --panel-solid: #0f172a;
-      --border: rgba(148, 163, 184, 0.18);
-      --border-hi: rgba(96, 165, 250, 0.65);
+      --bg-1: #070b14;
+      --bg-2: #0f172a;
+      --surface: rgba(17, 24, 39, 0.85);
+      --border: rgba(148, 163, 184, 0.22);
+      --border-focus: #60a5fa;
       --text: #f8fafc;
       --muted: #94a3b8;
       --accent: #3b82f6;
-      --accent-2: #8b5cf6;
-      --turbo: #f59e0b;
-      --glow: rgba(59, 130, 246, 0.32);
+      --accent-2: #2563eb;
+      --glow: rgba(59, 130, 246, 0.35);
     }
 
     *, *::before, *::after {
@@ -27,524 +25,222 @@
     html, body {
       margin: 0;
       padding: 0;
-      height: 100%;
-      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      min-height: 100%;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       color: var(--text);
       background:
-        radial-gradient(ellipse 65% 45% at 15% 10%, rgba(59, 130, 246, 0.2), transparent 60%),
-        radial-gradient(ellipse 60% 45% at 85% 85%, rgba(139, 92, 246, 0.18), transparent 60%),
-        linear-gradient(155deg, var(--bg-0), var(--bg-1));
-      overflow: hidden;
-    }
-
-    .shell {
-      height: 100vh;
-      display: flex;
-      flex-direction: column;
-    }
-
-    .topbar {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      padding: 0.6rem 0.9rem;
-      background: var(--panel);
-      backdrop-filter: blur(18px) saturate(140%);
-      border-bottom: 1px solid var(--border);
-      z-index: 30;
-    }
-
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.45rem;
-      font-weight: 700;
-      font-size: 0.98rem;
-      letter-spacing: -0.025em;
-      padding: 0 0.35rem;
-      background: linear-gradient(95deg, #ffffff, #93c5fd, #c4b5fd);
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
-      user-select: none;
-    }
-
-    .mode-pill {
-      font-size: 0.72rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      padding: 0.22rem 0.55rem;
-      border-radius: 999px;
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      background: rgba(30, 41, 59, 0.75);
-      color: #cbd5e1;
-      transition: all 0.22s ease;
-    }
-
-    .mode-pill.turbo {
-      color: #fef3c7;
-      border-color: rgba(245, 158, 11, 0.55);
-      background: rgba(245, 158, 11, 0.16);
-      box-shadow: 0 0 18px rgba(245, 158, 11, 0.2);
-    }
-
-    .icon-btn {
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      background: rgba(30, 41, 59, 0.65);
-      color: var(--text);
-      padding: 0.42rem 0.72rem;
-      font-size: 0.85rem;
-      font-weight: 600;
-      cursor: pointer;
-      transition: transform 0.15s ease, background 0.18s ease, border-color 0.18s ease;
-    }
-
-    .icon-btn:hover {
-      border-color: var(--border-hi);
-      background: rgba(51, 65, 85, 0.85);
-      transform: translateY(-1px);
-    }
-
-    .icon-btn:active {
-      transform: scale(0.96);
-    }
-
-    .omnibox {
-      flex: 1;
-      display: flex;
-      align-items: center;
-      gap: 0.4rem;
-      padding: 0.22rem 0.32rem 0.22rem 0.9rem;
-      border-radius: 999px;
-      background: rgba(5, 8, 17, 0.78);
-      border: 1px solid var(--border);
-      transition: border-color 0.2s ease, box-shadow 0.25s ease;
-    }
-
-    .omnibox:focus-within {
-      border-color: var(--border-hi);
-      box-shadow: 0 0 0 3px var(--glow);
-    }
-
-    .omni-input {
-      flex: 1;
-      min-width: 0;
-      border: 0;
-      background: transparent;
-      color: var(--text);
-      font-size: 0.95rem;
-      padding: 0.36rem 0;
-      outline: none;
-    }
-
-    .omni-input::placeholder {
-      color: var(--muted);
-    }
-
-    .go-btn {
-      border: 0;
-      border-radius: 999px;
-      padding: 0.45rem 1.1rem;
-      font-size: 0.88rem;
-      font-weight: 600;
-      color: #ffffff;
-      background: linear-gradient(135deg, var(--accent), var(--accent-2));
-      cursor: pointer;
-      transition: transform 0.15s ease, filter 0.18s ease;
-    }
-
-    .go-btn:hover {
-      filter: brightness(1.1);
-      transform: translateY(-1px);
+        radial-gradient(circle at 20% 20%, rgba(59, 130, 246, 0.16), transparent 45%),
+        radial-gradient(circle at 80% 75%, rgba(99, 102, 241, 0.14), transparent 45%),
+        linear-gradient(160deg, var(--bg-1), var(--bg-2));
+      overflow-x: hidden;
     }
 
     .stage {
-      position: relative;
-      flex: 1;
-      width: 100%;
-      height: 100%;
-    }
-
-    .home {
-      position: absolute;
-      inset: 0;
+      min-height: 100vh;
       display: grid;
       place-items: center;
       padding: 1.5rem;
-      transition: opacity 0.28s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: padding 0.45s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .home.hidden {
-      opacity: 0;
-      transform: translateY(10px);
-      pointer-events: none;
+    body.launching .stage {
+      place-items: start center;
+      padding-top: 2.25rem;
     }
 
-    .hero {
-      max-width: 600px;
-      text-align: center;
+    .launcher {
+      width: 100%;
+      max-width: 640px;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 0.95rem;
-      animation: fadeUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+      gap: 1.15rem;
+      gap: 1.25rem;
+      animation: floatIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+      transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
+    }
+@@ -95,35 +95,6 @@
+      overflow: hidden;
     }
 
-    @keyframes fadeUp {
-      from { opacity: 0; transform: translateY(12px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    .hero h1 {
-      margin: 0;
-      font-size: clamp(2.1rem, 5vw, 2.9rem);
-      letter-spacing: -0.035em;
-      background: linear-gradient(120deg, #ffffff, #93c5fd 55%, #c4b5fd);
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
-    }
-
-    .hero p {
-      margin: 0;
-      color: var(--muted);
-      font-size: 0.98rem;
-      line-height: 1.55;
-    }
-
-    .quick-row {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 0.6rem;
-      margin-top: 0.2rem;
-    }
-
-    .chip {
-      border: 1px solid var(--border);
+    .mode-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.28rem;
       border-radius: 999px;
-      padding: 0.55rem 1.15rem;
-      font-size: 0.88rem;
-      font-weight: 600;
-      color: var(--text);
-      background: var(--panel);
+      background: var(--surface);
+      border: 1px solid var(--border);
       backdrop-filter: blur(12px);
-      cursor: pointer;
-      transition: transform 0.16s ease, border-color 0.2s ease, background 0.2s ease;
     }
 
-    .chip:hover {
-      border-color: var(--border-hi);
-      background: rgba(30, 41, 59, 0.9);
-      transform: translateY(-2px);
-    }
-
-    .frame {
-      width: 100%;
-      height: 100%;
+    .mode-btn {
       border: 0;
-      display: none;
-      background: #ffffff;
-    }
-
-    .frame.active {
-      display: block;
-    }
-
-    /* Settings Modal */
-    .backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(2, 6, 23, 0.65);
-      backdrop-filter: blur(6px);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: 1rem;
-      z-index: 50;
-    }
-
-    .backdrop.open {
-      display: flex;
-    }
-
-    .modal {
-      width: 100%;
-      max-width: 440px;
-      background: var(--panel-solid);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 1.25rem;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
-      display: flex;
-      flex-direction: column;
-      gap: 1rem;
-      animation: fadeUp 0.2s ease both;
-    }
-
-    .modal-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    .modal-head h2 {
-      margin: 0;
-      font-size: 1.1rem;
-    }
-
-    .setting-card {
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 0.95rem;
-      background: rgba(15, 23, 42, 0.65);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 1rem;
-    }
-
-    .setting-title {
-      font-weight: 700;
-      font-size: 0.95rem;
-      margin-bottom: 0.2rem;
-    }
-
-    .setting-desc {
-      font-size: 0.82rem;
-      color: var(--muted);
-      line-height: 1.4;
-    }
-
-    .toggle {
-      position: relative;
-      width: 48px;
-      height: 26px;
-      flex-shrink: 0;
-    }
-
-    .toggle input {
-      opacity: 0;
-      width: 0;
-      height: 0;
-    }
-
-    .slider {
-      position: absolute;
-      inset: 0;
       border-radius: 999px;
-      background: rgba(71, 85, 105, 0.7);
+      padding: 0.42rem 0.95rem;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--muted);
+      background: transparent;
       cursor: pointer;
-      transition: background 0.22s ease;
+      transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
     }
 
-    .slider::before {
-      content: "";
-      position: absolute;
-      width: 20px;
-      height: 20px;
-      left: 3px;
-      top: 3px;
-      border-radius: 50%;
-      background: #ffffff;
-      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    .mode-btn.active {
+      color: #ffffff;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.38);
     }
 
-    .toggle input:checked + .slider {
-      background: linear-gradient(135deg, #f59e0b, #ea580c);
-    }
+    .search-shell {
+      position: relative;
+      width: 100%;
+@@ -261,15 +232,6 @@
+    <div class="launcher">
+      <h1 class="brand">Naproxide</h1>
 
-    .toggle input:checked + .slider::before {
-      transform: translateX(22px);
-    }
-  </style>
-</head>
-<body>
-  <div class="shell">
-    <header class="topbar">
-      <span class="brand">Naproxide</span>
-      <span class="mode-pill" id="modeBadge">Standard</span>
-      <button type="button" class="icon-btn" id="backBtn" title="Back">←</button>
-      <button type="button" class="icon-btn" id="fwdBtn" title="Forward">→</button>
-      <button type="button" class="icon-btn" id="reloadBtn" title="Reload">↻</button>
-      <button type="button" class="icon-btn" id="homeBtn" title="Home">Home</button>
-
-      <form class="omnibox" id="omniForm" autocomplete="off">
-        <input
-          id="omniInput"
-          class="omni-input"
-          type="text"
-          placeholder="Search DuckDuckGo or enter a URL..."
-          autofocus
-          required
-        />
-        <button type="submit" class="go-btn">Go</button>
-      </form>
-
-      <button type="button" class="icon-btn" id="settingsBtn" title="Settings">Settings</button>
-    </header>
-
-    <main class="stage">
-      <section class="home" id="homeView">
-        <div class="hero">
-          <h1>Naproxide</h1>
-          <p>
-            Fast Node.js proxy with smooth runtime rewriting. Switch to <strong>Turbo</strong> in Settings to chain 50+ CORS unblockers automatically when a target blocks or stalls.
-          </p>
-          <div class="quick-row">
-            <button type="button" class="chip" data-url="https://html.duckduckgo.com/html/">DuckDuckGo</button>
-            <button type="button" class="chip" data-url="https://www.apple.com/">Apple</button>
-            <button type="button" class="chip" data-url="https://www.google.com/">Google</button>
-          </div>
-        </div>
-      </section>
-
-      <iframe
-        id="browserFrame"
-        class="frame"
-        title="Naproxide Viewport"
-        sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
-      ></iframe>
-    </main>
-  </div>
-
-  <div class="backdrop" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-    <div class="modal">
-      <div class="modal-head">
-        <h2 id="settingsTitle">Naproxide Settings</h2>
-        <button type="button" class="icon-btn" id="closeSettingsBtn">✕</button>
+      <div class="mode-switch" role="group" aria-label="Proxy mode">
+        <button type="button" class="mode-btn active" id="swModeBtn" data-mode="sw">
+          Service Worker
+        </button>
+        <button type="button" class="mode-btn" id="nodeModeBtn" data-mode="node">
+          Node JS
+        </button>
       </div>
 
-      <div class="setting-card">
-        <div>
-          <div class="setting-title">Turbo Mode (50+ CORS Unblockers)</div>
-          <div class="setting-desc">
-            Runs the Node proxy first, then steps through 50+ CORS unblocker endpoints with fast per-hop timeouts until it gets a clean response.
-          </div>
-        </div>
-        <label class="toggle">
-          <input type="checkbox" id="turboToggle" />
-          <span class="slider"></span>
-        </label>
+      <form class="search-shell" id="proxyForm" autocomplete="off">
+        <input
+          id="urlInput"
+@@ -284,30 +246,32 @@
+
+      <div class="status" id="statusWrap">
+        <span class="spinner" aria-hidden="true"></span>
+        <span id="statusText">Service Worker mode active. Enter a destination URL.</span>
+        <span id="statusText">Node.js engine active. Enter a destination URL.</span>
       </div>
     </div>
-  </div>
+  </main>
 
   <script>
-    const STORAGE_KEY = "naproxide_mode";
-    const form = document.getElementById("omniForm");
-    const input = document.getElementById("omniInput");
-    const frame = document.getElementById("browserFrame");
-    const homeView = document.getElementById("homeView");
-    const modeBadge = document.getElementById("modeBadge");
-    const backBtn = document.getElementById("backBtn");
-    const fwdBtn = document.getElementById("fwdBtn");
-    const reloadBtn = document.getElementById("reloadBtn");
-    const homeBtn = document.getElementById("homeBtn");
-    const settingsBtn = document.getElementById("settingsBtn");
-    const settingsModal = document.getElementById("settingsModal");
-    const closeSettingsBtn = document.getElementById("closeSettingsBtn");
-    const turboToggle = document.getElementById("turboToggle");
+    const MODE_STORAGE_KEY = "naproxide_proxy_mode";
+    const form = document.getElementById("proxyForm");
+    const input = document.getElementById("urlInput");
+    const statusText = document.getElementById("statusText");
+    const swModeBtn = document.getElementById("swModeBtn");
+    const nodeModeBtn = document.getElementById("nodeModeBtn");
 
-    function getMode() {
-      return localStorage.getItem(STORAGE_KEY) === "turbo" ? "turbo" : "standard";
+    const proxyBase = window.location.origin.startsWith("http")
+      ? window.location.origin
+      : "http://localhost:3000";
+
+    let currentMode =
+      localStorage.getItem(MODE_STORAGE_KEY) === "node" ? "node" : "sw";
+    // Unregister any leftover Service Worker so Node.js handles requests cleanly
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        for (const reg of regs) reg.unregister();
+      });
     }
 
-    function applyModeUI(mode) {
-      window.__NAPROXIDE_MODE__ = mode;
-      const isTurbo = mode === "turbo";
-      turboToggle.checked = isTurbo;
-      modeBadge.textContent = isTurbo ? "Turbo" : "Standard";
-      modeBadge.classList.toggle("turbo", isTurbo);
-    }
-
-    applyModeUI(getMode());
-
-    turboToggle.addEventListener("change", () => {
-      const nextMode = turboToggle.checked ? "turbo" : "standard";
-      localStorage.setItem(STORAGE_KEY, nextMode);
-      applyModeUI(nextMode);
-    });
-
-    settingsBtn.addEventListener("click", () => settingsModal.classList.add("open"));
-    closeSettingsBtn.addEventListener("click", () => settingsModal.classList.remove("open"));
-    settingsModal.addEventListener("click", (e) => {
-      if (e.target === settingsModal) settingsModal.classList.remove("open");
-    });
-
-    function encodeTargetParam(targetUrl) {
-      const bytes = new TextEncoder().encode(targetUrl);
-      let binary = "";
-      for (let i = 0; i < bytes.length; i++) {
-        binary += String.fromCharCode(bytes[i]);
-      }
-      return btoa(binary)
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
-    }
-
-    function inputToTargetUrl(raw) {
+    function normalizeTarget(raw) {
       const trimmed = raw.trim();
       if (!trimmed) return "";
       if (/^https?:\/\//i.test(trimmed)) return trimmed;
       if (trimmed.startsWith("//")) return `https:${trimmed}`;
-
-      const looksLikeDomain =
-        !trimmed.includes(" ") &&
-        /^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#:].*)?$/i.test(trimmed);
-
-      if (looksLikeDomain) return `https://${trimmed}`;
-      return `https://html.duckduckgo.com/html/?q=${encodeURIComponent(trimmed)}`;
+      return `https://${trimmed}`;
     }
 
-    function navigateToExactUrl(targetUrl) {
-      if (!targetUrl) return;
-      input.value = targetUrl;
-      homeView.classList.add("hidden");
-      frame.classList.add("active");
-      const encoded = encodeTargetParam(targetUrl);
-      const query = getMode() === "turbo" ? "?turbo=1" : "";
-      frame.src = `/s/${encoded}${query}`;
+@@ -323,90 +287,22 @@
+        .replace(/=+$/, "");
     }
 
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      navigateToExactUrl(inputToTargetUrl(input.value));
-    });
-
-    document.querySelectorAll(".chip").forEach((btn) => {
-      btn.addEventListener("click", () => navigateToExactUrl(btn.dataset.url));
-    });
-
-    backBtn.addEventListener("click", () => {
-      try { frame.contentWindow.history.back(); } catch {}
-    });
-
-    fwdBtn.addEventListener("click", () => {
-      try { frame.contentWindow.history.forward(); } catch {}
-    });
-
-    reloadBtn.addEventListener("click", () => {
-      try { frame.contentWindow.location.reload(); } catch { frame.src = frame.src; }
-    });
-
-    homeBtn.addEventListener("click", () => {
-      input.value = "";
-      frame.classList.remove("active");
-      frame.src = "about:blank";
-      homeView.classList.remove("hidden");
-      input.focus();
-    });
-
-    window.addEventListener("message", (event) => {
-      if (event.origin !== window.location.origin) return;
-      if (event.data && event.data.type === "NAPROXIDE_URL" && event.data.url) {
-        input.value = event.data.url;
+    async function ensureServiceWorker(targetUrl = "") {
+      if (!("serviceWorker" in navigator)) {
+        return false;
       }
+      const reg = await navigator.serviceWorker.register("/sw.js", {
+        scope: "/",
+      });
+      await navigator.serviceWorker.ready;
+      const worker = reg.active || navigator.serviceWorker.controller;
+      if (worker && targetUrl) {
+        worker.postMessage({ type: "SET_TARGET", targetUrl });
+      }
+      return true;
+    }
+
+    async function disableServiceWorker() {
+      if (!("serviceWorker" in navigator)) return;
+      const regs = await navigator.serviceWorker.getRegistrations();
+      for (const reg of regs) {
+        if (reg.active) {
+          reg.active.postMessage({ type: "CLEAR_TARGET" });
+        }
+        await reg.unregister();
+      }
+    }
+
+    async function applyMode(mode, updateStatus = true) {
+      currentMode = mode === "node" ? "node" : "sw";
+      localStorage.setItem(MODE_STORAGE_KEY, currentMode);
+
+      swModeBtn.classList.toggle("active", currentMode === "sw");
+      nodeModeBtn.classList.toggle("active", currentMode === "node");
+
+      if (currentMode === "sw") {
+        if (updateStatus) {
+          statusText.textContent = "Activating Service Worker...";
+        }
+        const ok = await ensureServiceWorker();
+        if (updateStatus) {
+          statusText.textContent = ok
+            ? "Service Worker mode active. Enter a destination URL."
+            : "Service Worker unsupported here; using Node JS proxy.";
+        }
+      } else {
+        if (updateStatus) {
+          statusText.textContent = "Switching to Node JS mode...";
+        }
+        await disableServiceWorker();
+        if (updateStatus) {
+          statusText.textContent =
+            "Node JS mode active (server rewrite). Enter a destination URL.";
+        }
+      }
+    }
+
+    swModeBtn.addEventListener("click", () => applyMode("sw", true));
+    nodeModeBtn.addEventListener("click", () => applyMode("node", true));
+
+    form.addEventListener("submit", async (event) => {
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const targetUrl = normalizeTarget(input.value);
+      if (!targetUrl) return;
+
+      input.value = targetUrl;
+      document.body.classList.add("launching");
+      statusText.textContent = `Opening ${targetUrl} (${
+        currentMode === "sw" ? "Service Worker" : "Node JS"
+      })...`;
+
+      if (currentMode === "sw") {
+        await ensureServiceWorker(targetUrl);
+      } else {
+        await disableServiceWorker();
+      }
+      statusText.textContent = `Opening ${targetUrl}...`;
+
+      const encodedTarget = encodeTargetParam(targetUrl);
+      const destination = `${proxyBase}/s/${encodedTarget}`;
+
+      setTimeout(() => {
+        window.location.href = destination;
+      }, 220);
+      }, 180);
     });
+
+    applyMode(currentMode, true);
   </script>
 </body>
 </html>
