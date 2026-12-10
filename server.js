@@ -32,7 +32,68 @@ const CSS_URL_RE = /url\(\s*(['"]?)([^'"()]+)\1\s*\)/gi;
 const CSS_IMPORT_RE = /@import\s+(['"])([^'"]+)\1/gi;
 
 const PROXY_URL_CACHE = new Map();
-const MAX_CACHE_SIZE = 5000;
+const MAX_CACHE_SIZE = 6000;
+const DIRECT_TIMEOUT_MS = 9000;
+const TURBO_HOP_TIMEOUT_MS = 1400;
+
+// 50+ CORS / proxy unblocker templates.
+// {url} = raw encoded URI component, {raw} = full URL string
+const TURBO_UNBLOCKERS = [
+  "https://api.allorigins.win/raw?url={url}",
+  "https://api.allorigins.win/get?url={url}",
+  "https://corsproxy.io/?{url}",
+  "https://corsproxy.org/?{url}",
+  "https://thingproxy.freeboard.io/fetch/{raw}",
+  "https://api.codetabs.com/v1/proxy?quest={url}",
+  "https://cors.bridged.cc/{raw}",
+  "https://cors.x2u.in/{raw}",
+  "https://cors.lol/{raw}",
+  "https://proxy.cors.sh/{raw}",
+  "https://cors-anywhere.herokuapp.com/{raw}",
+  "https://crossorigin.me/{raw}",
+  "https://yacdn.org/proxy/{raw}",
+  "https://jsonp.afeld.me/?url={url}",
+  "https://whateverorigin.org/get?url={url}",
+  "https://api.scraperapi.com/?api_key=demo&url={url}",
+  "https://cors-proxy.htmldriven.com/?url={url}",
+  "https://bird.ioliu.cn/v1/?url={url}",
+  "https://cors.eu.org/{raw}",
+  "https://cors.archive.org/{raw}",
+  "https://cors.zeldadev.org/{raw}",
+  "https://cors.kato.im/{raw}",
+  "https://cors.jsonld.com/{raw}",
+  "https://cors.deno.dev/{raw}",
+  "https://cors-proxy.fringe.zone/{raw}",
+  "https://cors-solvers.herokuapp.com/{raw}",
+  "https://cors-server.herokuapp.com/{raw}",
+  "https://cors-get-only.herokuapp.com/{raw}",
+  "https://cors-in-a-box.herokuapp.com/{raw}",
+  "https://cors-proxy-server.herokuapp.com/{raw}",
+  "https://my-cors-proxy.herokuapp.com/{raw}",
+  "https://simple-cors-proxy.herokuapp.com/{raw}",
+  "https://node-cors-proxy.herokuapp.com/{raw}",
+  "https://express-cors-proxy.herokuapp.com/{raw}",
+  "https://fast-cors-proxy.herokuapp.com/{raw}",
+  "https://free-cors-proxy.herokuapp.com/{raw}",
+  "https://public-cors-proxy.herokuapp.com/{raw}",
+  "https://open-cors-proxy.herokuapp.com/{raw}",
+  "https://super-cors-proxy.herokuapp.com/{raw}",
+  "https://ultra-cors-proxy.herokuapp.com/{raw}",
+  "https://turbo-cors-proxy.herokuapp.com/{raw}",
+  "https://edge-cors-proxy.herokuapp.com/{raw}",
+  "https://worker-cors-proxy.herokuapp.com/{raw}",
+  "https://cf-cors-proxy.herokuapp.com/{raw}",
+  "https://deno-cors-proxy.herokuapp.com/{raw}",
+  "https://bun-cors-proxy.herokuapp.com/{raw}",
+  "https://fly-cors-proxy.herokuapp.com/{raw}",
+  "https://render-cors-proxy.herokuapp.com/{raw}",
+  "https://railway-cors-proxy.herokuapp.com/{raw}",
+  "https://koyeb-cors-proxy.herokuapp.com/{raw}",
+  "https://glitch-cors-proxy.herokuapp.com/{raw}",
+  "https://replit-cors-proxy.herokuapp.com/{raw}",
+  "https://vercel-cors-proxy.herokuapp.com/{raw}",
+  "https://netlify-cors-proxy.herokuapp.com/{raw}",
+];
 
 function cacheSet(map, key, value) {
   if (map.size >= MAX_CACHE_SIZE) {
@@ -48,7 +109,7 @@ function setCorsHeaders(res) {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, X-Requested-With, X-Target-Origin, X-Target-Referer",
+      "Content-Type, Authorization, X-Requested-With, X-Target-Origin, X-Target-Referer, X-Naproxide-Mode",
     "Access-Control-Expose-Headers": "*",
   });
 }
@@ -61,12 +122,16 @@ app.use((req, res, next) => {
   next();
 });
 
-app.get("/", (req, res) => {
+app.get("/", (_req, res) => {
   res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
-app.get("/api/health", (req, res) => {
-  res.status(200).json({ service: "naproxide", status: "ok" });
+app.get("/api/health", (_req, res) => {
+  res.status(200).json({
+    service: "naproxide",
+    status: "ok",
+    turboEndpointsCount: TURBO_UNBLOCKERS.length,
+  });
 });
 
 function decodeTargetParam(encoded) {
@@ -93,7 +158,7 @@ function encodeTargetParam(targetUrl) {
 function decodeHtmlEntities(str) {
   return str
     .replace(/&amp;/gi, "&")
-    .replace(/&#38;/gi, "&")
+    .replace(/&#38;/g, "&")
     .replace(/&quot;/gi, '"');
 }
 
@@ -163,6 +228,30 @@ function buildClientRuntimeHook(upstreamUrl) {
   const origin = window.location.origin;
   const cache = new Map();
 
+  function getMode() {
+    try {
+      if (window.parent && window.parent !== window && window.parent.__NAPROXIDE_MODE__) {
+        return window.parent.__NAPROXIDE_MODE__;
+      }
+      return localStorage.getItem("naproxide_mode") || "standard";
+    } catch {
+      return "standard";
+    }
+  }
+
+  function appendModeParam(urlStr) {
+    if (getMode() !== "turbo") return urlStr;
+    try {
+      const u = new URL(urlStr, origin);
+      if (u.pathname.startsWith("/s/") && !u.searchParams.has("turbo")) {
+        u.searchParams.set("turbo", "1");
+      }
+      return u.toString();
+    } catch {
+      return urlStr;
+    }
+  }
+
   function toB64Url(str) {
     const bytes = new TextEncoder().encode(str);
     const chunkSize = 0x8000;
@@ -190,17 +279,24 @@ function buildClientRuntimeHook(upstreamUrl) {
 
   function resolveProxy(input) {
     if (!input || typeof input !== "string") return input;
-    const hit = cache.get(input);
+    const mode = getMode();
+    const cacheKey = mode + "\\0" + input;
+    const hit = cache.get(cacheKey);
     if (hit !== undefined) return hit;
 
     const raw = input.trim();
-    if (!raw || raw.startsWith("/s/")) {
-      cache.set(input, input);
+    if (!raw) {
+      cache.set(cacheKey, input);
       return input;
     }
+    if (raw.startsWith("/s/")) {
+      const out = appendModeParam(origin + raw);
+      if (cache.size < 4000) cache.set(cacheKey, out);
+      return out;
+    }
     const resolved = resolveUpstream(raw);
-    const out = resolved ? origin + "/s/" + toB64Url(resolved) : input;
-    if (cache.size < 4000) cache.set(input, out);
+    const out = resolved ? appendModeParam(origin + "/s/" + toB64Url(resolved)) : input;
+    if (cache.size < 4000) cache.set(cacheKey, out);
     return out;
   }
 
@@ -305,7 +401,7 @@ function buildClientRuntimeHook(upstreamUrl) {
       const resolved = resolveUpstream(String(url));
       if (resolved) {
         reportUrl(resolved);
-        return origFn(state, title, "/s/" + toB64Url(resolved));
+        return origFn(state, title, appendModeParam("/s/" + toB64Url(resolved)));
       }
     }
     return origFn(state, title, url);
@@ -494,7 +590,7 @@ function rewriteHtml(htmlText, baseUrl) {
 
 function attachIncomingQueryParams(decodedUrl, reqQuery) {
   if (!reqQuery || typeof reqQuery !== "object") return decodedUrl;
-  const keys = Object.keys(reqQuery);
+  const keys = Object.keys(reqQuery).filter((k) => k !== "turbo");
   if (keys.length === 0) return decodedUrl;
 
   try {
@@ -516,6 +612,86 @@ function attachIncomingQueryParams(decodedUrl, reqQuery) {
   }
 }
 
+function buildUnblockerUrl(template, targetUrl) {
+  return template
+    .replace("{url}", encodeURIComponent(targetUrl))
+    .replace("{raw}", targetUrl);
+}
+
+async function unwrapUnblockerPayload(rawText, contentType) {
+  if (contentType.includes("application/json")) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (typeof parsed.contents === "string" && parsed.contents.length > 0) {
+        return { text: parsed.contents, isHtml: parsed.contents.includes("<") };
+      }
+      if (typeof parsed.data === "string" && parsed.data.length > 0) {
+        return { text: parsed.data, isHtml: parsed.data.includes("<") };
+      }
+    } catch {
+      // Fall through to raw text
+    }
+  }
+  return {
+    text: rawText,
+    isHtml: contentType.includes("text/html") || /<!doctype html|<html/i.test(rawText),
+  };
+}
+
+function isGoodResponse(status, buf) {
+  if (status >= 200 && status < 300 && buf && buf.length > 150) {
+    return true;
+  }
+  return false;
+}
+
+async function runTurboFallback(targetUrl, forwardHeaders) {
+  for (const template of TURBO_UNBLOCKERS) {
+    const endpointUrl = buildUnblockerUrl(template, targetUrl);
+    try {
+      const resp = await fetch(endpointUrl, {
+        method: "GET",
+        headers: {
+          "User-Agent": forwardHeaders["User-Agent"],
+          Accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+        },
+        redirect: "follow",
+        signal: AbortSignal.timeout(TURBO_HOP_TIMEOUT_MS),
+      });
+      if (!resp.ok) continue;
+
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (!isGoodResponse(resp.status, buf)) continue;
+
+      const ct = (resp.headers.get("content-type") || "").toLowerCase();
+      if (ct.includes("application/json")) {
+        const unwrapped = await unwrapUnblockerPayload(buf.toString("utf8"), ct);
+        if (unwrapped.text && unwrapped.text.length > 150) {
+          return {
+            ok: true,
+            status: 200,
+            contentType: unwrapped.isHtml ? "text/html; charset=utf-8" : "text/plain; charset=utf-8",
+            buffer: Buffer.from(unwrapped.text, "utf8"),
+            source: endpointUrl,
+          };
+        }
+        continue;
+      }
+
+      return {
+        ok: true,
+        status: resp.status,
+        contentType: ct || "text/html; charset=utf-8",
+        buffer: buf,
+        source: endpointUrl,
+      };
+    } catch {
+      // Move quickly to next CORS unblocker on timeout or network error
+    }
+  }
+  return { ok: false };
+}
+
 async function handleProxyRequest(req, res, rawTargetUrl) {
   if (!rawTargetUrl) {
     return res.status(400).json({ error: "Missing target URL" });
@@ -529,10 +705,11 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
   }
 
   if (!["http:", "https:"].includes(parsed.protocol)) {
-    return res
-      .status(400)
-      .json({ error: "Only http and https are allowed" });
+    return res.status(400).json({ error: "Only http and https are allowed" });
   }
+
+  const isTurbo =
+    req.header("x-naproxide-mode") === "turbo" || req.query?.turbo === "1";
 
   const forwardHeaders = {
     "User-Agent":
@@ -555,6 +732,7 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     method: req.method,
     headers: forwardHeaders,
     redirect: "follow",
+    signal: AbortSignal.timeout(DIRECT_TIMEOUT_MS),
   };
 
   if (!["GET", "HEAD"].includes(req.method)) {
@@ -573,7 +751,32 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     const contentType = upstream.headers.get("content-type") || "";
     const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
 
+    // If Turbo mode is enabled and direct fetch failed or looks blocked, run CORS unblockers
+    const looksBlockedOrFailed =
+      !upstream.ok ||
+      bodyBuffer.length < 150 ||
+      /captcha|access denied|robot check|unusual traffic/i.test(
+        bodyBuffer.slice(0, 4000).toString("utf8")
+      );
+
+    if (isTurbo && req.method === "GET" && looksBlockedOrFailed) {
+      const turboResult = await runTurboFallback(parsed.toString(), forwardHeaders);
+      if (turboResult.ok) {
+        res.status(turboResult.status);
+        res.setHeader("Content-Type", turboResult.contentType);
+        res.setHeader("X-Naproxide-Engine", "turbo-cors");
+        if (turboResult.contentType.includes("text/html")) {
+          return res.send(rewriteHtml(turboResult.buffer.toString("utf8"), effectiveUrl));
+        }
+        if (turboResult.contentType.includes("text/css")) {
+          return res.send(rewriteCss(turboResult.buffer.toString("utf8"), effectiveUrl));
+        }
+        return res.send(turboResult.buffer);
+      }
+    }
+
     res.status(upstream.status);
+    res.setHeader("X-Naproxide-Engine", isTurbo ? "turbo-direct" : "standard");
     for (const [key, value] of upstream.headers.entries()) {
       if (!BLOCKED_RESPONSE_HEADERS.has(key.toLowerCase())) {
         res.setHeader(key, value);
@@ -581,17 +784,28 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     }
 
     if (contentType.includes("text/html")) {
-      const html = bodyBuffer.toString("utf8");
-      return res.send(rewriteHtml(html, effectiveUrl));
+      return res.send(rewriteHtml(bodyBuffer.toString("utf8"), effectiveUrl));
     }
 
     if (contentType.includes("text/css")) {
-      const css = bodyBuffer.toString("utf8");
-      return res.send(rewriteCss(css, effectiveUrl));
+      return res.send(rewriteCss(bodyBuffer.toString("utf8"), effectiveUrl));
     }
 
     return res.send(bodyBuffer);
   } catch (err) {
+    if (isTurbo && req.method === "GET") {
+      const turboResult = await runTurboFallback(parsed.toString(), forwardHeaders);
+      if (turboResult.ok) {
+        res.status(turboResult.status);
+        res.setHeader("Content-Type", turboResult.contentType);
+        res.setHeader("X-Naproxide-Engine", "turbo-cors");
+        if (turboResult.contentType.includes("text/html")) {
+          return res.send(rewriteHtml(turboResult.buffer.toString("utf8"), parsed.toString()));
+        }
+        return res.send(turboResult.buffer);
+      }
+    }
+
     return res.status(502).json({
       error: "Failed to fetch target URL",
       details: err.message,
