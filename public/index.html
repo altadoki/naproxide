@@ -54,87 +54,212 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 1.15rem;
       gap: 1.25rem;
       animation: floatIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
       transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
     }
-@@ -95,35 +95,6 @@
+
+    body.launching .launcher {
+      transform: translateY(-6px);
+    }
+
+    @keyframes floatIn {
+      from {
+        opacity: 0;
+        transform: translateY(16px) scale(0.98);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    .brand {
+      margin: 0;
+      font-size: clamp(2rem, 5vw, 2.75rem);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      background: linear-gradient(90deg, #ffffff, #93c5fd, #c4b5fd);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      transition: opacity 0.3s ease, transform 0.3s ease;
+    }
+
+    body.launching .brand {
+      opacity: 0;
+      transform: translateY(-8px);
+      pointer-events: none;
+      height: 0;
+      margin: 0;
       overflow: hidden;
-    }
-
-    .mode-switch {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.35rem;
-      padding: 0.28rem;
-      border-radius: 999px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      backdrop-filter: blur(12px);
-    }
-
-    .mode-btn {
-      border: 0;
-      border-radius: 999px;
-      padding: 0.42rem 0.95rem;
-      font-size: 0.85rem;
-      font-weight: 600;
-      color: var(--muted);
-      background: transparent;
-      cursor: pointer;
-      transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
-    }
-
-    .mode-btn.active {
-      color: #ffffff;
-      background: linear-gradient(135deg, var(--accent), var(--accent-2));
-      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.38);
     }
 
     .search-shell {
       position: relative;
       width: 100%;
-@@ -261,15 +232,6 @@
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 0.5rem 0.5rem 1rem;
+      border-radius: 999px;
+      background: var(--surface);
+      backdrop-filter: blur(14px);
+      border: 1px solid var(--border);
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+      transition:
+        transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 0.25s ease,
+        box-shadow 0.28s ease;
+    }
+
+    .search-shell:focus-within {
+      transform: translateY(-2px) scale(1.01);
+      border-color: var(--border-focus);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 0 4px var(--glow);
+    }
+
+    .search-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-size: 1.05rem;
+      padding: 0.55rem 0.4rem;
+      outline: none;
+    }
+
+    .search-input::placeholder {
+      color: var(--muted);
+    }
+
+    .go-btn {
+      border: 0;
+      border-radius: 999px;
+      padding: 0.7rem 1.45rem;
+      font-size: 0.98rem;
+      font-weight: 600;
+      color: #ffffff;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      box-shadow: 0 6px 20px rgba(37, 99, 235, 0.4);
+      cursor: pointer;
+      transition: transform 0.18s ease, filter 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .go-btn:hover {
+      transform: translateY(-1px);
+      filter: brightness(1.08);
+      box-shadow: 0 8px 24px rgba(37, 99, 235, 0.55);
+    }
+
+    .go-btn:active {
+      transform: scale(0.97);
+    }
+
+    .status {
+      min-height: 1.4rem;
+      font-size: 0.9rem;
+      color: var(--muted);
+      text-align: center;
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      opacity: 0.92;
+      transition: opacity 0.25s ease;
+    }
+
+    .spinner {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      border: 2px solid rgba(147, 197, 253, 0.25);
+      border-top-color: #60a5fa;
+      animation: spin 0.75s linear infinite;
+      display: none;
+    }
+
+    body.launching .spinner {
+      display: inline-block;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    .progress-track {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 3px;
+      background: transparent;
+      overflow: hidden;
+      z-index: 50;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+    }
+
+    body.launching .progress-track {
+      opacity: 1;
+    }
+
+    .progress-bar {
+      width: 45%;
+      height: 100%;
+      background: linear-gradient(90deg, #3b82f6, #a855f7, #60a5fa);
+      animation: sweep 1.1s ease-in-out infinite;
+    }
+
+    @keyframes sweep {
+      0% {
+        transform: translateX(-110%);
+      }
+      100% {
+        transform: translateX(260%);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="progress-track" aria-hidden="true">
+    <div class="progress-bar"></div>
+  </div>
+
+  <main class="stage">
     <div class="launcher">
       <h1 class="brand">Naproxide</h1>
-
-      <div class="mode-switch" role="group" aria-label="Proxy mode">
-        <button type="button" class="mode-btn active" id="swModeBtn" data-mode="sw">
-          Service Worker
-        </button>
-        <button type="button" class="mode-btn" id="nodeModeBtn" data-mode="node">
-          Node JS
-        </button>
-      </div>
 
       <form class="search-shell" id="proxyForm" autocomplete="off">
         <input
           id="urlInput"
-@@ -284,30 +246,32 @@
+          class="search-input"
+          type="text"
+          placeholder="Type a URL and press Enter..."
+          autofocus
+          required
+        />
+        <button class="go-btn" type="submit">Go</button>
+      </form>
 
       <div class="status" id="statusWrap">
         <span class="spinner" aria-hidden="true"></span>
-        <span id="statusText">Service Worker mode active. Enter a destination URL.</span>
         <span id="statusText">Node.js engine active. Enter a destination URL.</span>
       </div>
     </div>
   </main>
 
   <script>
-    const MODE_STORAGE_KEY = "naproxide_proxy_mode";
     const form = document.getElementById("proxyForm");
     const input = document.getElementById("urlInput");
     const statusText = document.getElementById("statusText");
-    const swModeBtn = document.getElementById("swModeBtn");
-    const nodeModeBtn = document.getElementById("nodeModeBtn");
 
     const proxyBase = window.location.origin.startsWith("http")
       ? window.location.origin
       : "http://localhost:3000";
 
-    let currentMode =
-      localStorage.getItem(MODE_STORAGE_KEY) === "node" ? "node" : "sw";
     // Unregister any leftover Service Worker so Node.js handles requests cleanly
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.getRegistrations().then((regs) => {
@@ -150,69 +275,18 @@
       return `https://${trimmed}`;
     }
 
-@@ -323,90 +287,22 @@
+    function encodeTargetParam(targetUrl) {
+      const utf8Bytes = new TextEncoder().encode(targetUrl);
+      let binary = "";
+      for (const byte of utf8Bytes) {
+        binary += String.fromCharCode(byte);
+      }
+      return btoa(binary)
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
         .replace(/=+$/, "");
     }
 
-    async function ensureServiceWorker(targetUrl = "") {
-      if (!("serviceWorker" in navigator)) {
-        return false;
-      }
-      const reg = await navigator.serviceWorker.register("/sw.js", {
-        scope: "/",
-      });
-      await navigator.serviceWorker.ready;
-      const worker = reg.active || navigator.serviceWorker.controller;
-      if (worker && targetUrl) {
-        worker.postMessage({ type: "SET_TARGET", targetUrl });
-      }
-      return true;
-    }
-
-    async function disableServiceWorker() {
-      if (!("serviceWorker" in navigator)) return;
-      const regs = await navigator.serviceWorker.getRegistrations();
-      for (const reg of regs) {
-        if (reg.active) {
-          reg.active.postMessage({ type: "CLEAR_TARGET" });
-        }
-        await reg.unregister();
-      }
-    }
-
-    async function applyMode(mode, updateStatus = true) {
-      currentMode = mode === "node" ? "node" : "sw";
-      localStorage.setItem(MODE_STORAGE_KEY, currentMode);
-
-      swModeBtn.classList.toggle("active", currentMode === "sw");
-      nodeModeBtn.classList.toggle("active", currentMode === "node");
-
-      if (currentMode === "sw") {
-        if (updateStatus) {
-          statusText.textContent = "Activating Service Worker...";
-        }
-        const ok = await ensureServiceWorker();
-        if (updateStatus) {
-          statusText.textContent = ok
-            ? "Service Worker mode active. Enter a destination URL."
-            : "Service Worker unsupported here; using Node JS proxy.";
-        }
-      } else {
-        if (updateStatus) {
-          statusText.textContent = "Switching to Node JS mode...";
-        }
-        await disableServiceWorker();
-        if (updateStatus) {
-          statusText.textContent =
-            "Node JS mode active (server rewrite). Enter a destination URL.";
-        }
-      }
-    }
-
-    swModeBtn.addEventListener("click", () => applyMode("sw", true));
-    nodeModeBtn.addEventListener("click", () => applyMode("node", true));
-
-    form.addEventListener("submit", async (event) => {
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const targetUrl = normalizeTarget(input.value);
@@ -220,15 +294,6 @@
 
       input.value = targetUrl;
       document.body.classList.add("launching");
-      statusText.textContent = `Opening ${targetUrl} (${
-        currentMode === "sw" ? "Service Worker" : "Node JS"
-      })...`;
-
-      if (currentMode === "sw") {
-        await ensureServiceWorker(targetUrl);
-      } else {
-        await disableServiceWorker();
-      }
       statusText.textContent = `Opening ${targetUrl}...`;
 
       const encodedTarget = encodeTargetParam(targetUrl);
@@ -236,11 +301,8 @@
 
       setTimeout(() => {
         window.location.href = destination;
-      }, 220);
       }, 180);
     });
-
-    applyMode(currentMode, true);
   </script>
 </body>
 </html>
