@@ -93,37 +93,307 @@ function encodeTargetParam(targetUrl) {
 function decodeHtmlEntities(str) {
   return str
     .replace(/&amp;/gi, "&")
-    .replace(/&#38;/g, "&")
     .replace(/&#38;/gi, "&")
     .replace(/&quot;/gi, '"');
 }
 
-@@ -219,9 +219,7 @@
+function normalizeInputRef(rawRef) {
+  const cleaned = decodeHtmlEntities(rawRef.trim());
+  return cleaned.startsWith("//") ? `https:${cleaned}` : cleaned;
+}
+
+function toProxyUrl(rawRef, baseUrl) {
+  if (!rawRef) return rawRef;
+  const cacheKey = `${baseUrl}\0${rawRef}`;
+  const cached = PROXY_URL_CACHE.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const cleaned = normalizeInputRef(rawRef);
+  if (!cleaned || cleaned.startsWith("#") || SKIP_SCHEME_RE.test(cleaned)) {
+    return cacheSet(PROXY_URL_CACHE, cacheKey, rawRef);
+  }
+
+  try {
+    const resolved = new URL(cleaned, baseUrl).toString();
+    if (!HTTP_SCHEME_RE.test(resolved)) {
+      return cacheSet(PROXY_URL_CACHE, cacheKey, rawRef);
+    }
+    return cacheSet(
+      PROXY_URL_CACHE,
+      cacheKey,
+      `/s/${encodeTargetParam(resolved)}`
+    );
+  } catch {
+    return cacheSet(PROXY_URL_CACHE, cacheKey, rawRef);
+  }
+}
+
+function rewriteSrcset(srcsetValue, baseUrl) {
+  return srcsetValue
+    .split(",")
+    .map((entry) => {
+      const part = entry.trim();
+      if (!part) return part;
+      const spaceIdx = part.search(/\s/);
+      if (spaceIdx === -1) return toProxyUrl(part, baseUrl);
+      const urlPart = part.slice(0, spaceIdx);
+      const descPart = part.slice(spaceIdx);
+      return `${toProxyUrl(urlPart, baseUrl)}${descPart}`;
+    })
+    .join(", ");
+}
+
+function rewriteCss(cssText, baseUrl) {
+  CSS_URL_RE.lastIndex = 0;
+  CSS_IMPORT_RE.lastIndex = 0;
+  return cssText
+    .replace(CSS_URL_RE, (_full, quote, urlVal) => {
+      return `url(${quote}${toProxyUrl(urlVal, baseUrl)}${quote})`;
+    })
+    .replace(CSS_IMPORT_RE, (_full, quote, urlVal) => {
+      return `@import ${quote}${toProxyUrl(urlVal, baseUrl)}${quote}`;
+    });
+}
+
+function buildClientRuntimeHook(upstreamUrl) {
+  const safeUpstream = JSON.stringify(upstreamUrl);
+  return `<script data-naproxide-hook="1">
+(() => {
+  const UPSTREAM_BASE = ${safeUpstream};
+  const origin = window.location.origin;
+  const cache = new Map();
+
+  function toB64Url(str) {
+    const bytes = new TextEncoder().encode(str);
+    const chunkSize = 0x8000;
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    }
+    return btoa(chunks.join("")).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+  }
+
+  function resolveUpstream(input) {
+    if (!input) return null;
+    const raw = typeof input === "string" ? input.trim() : String(input);
+    if (!raw || raw.startsWith("#") || /^(data:|blob:|javascript:|mailto:|tel:)/i.test(raw)) {
+      return null;
+    }
+    const normalized = raw.startsWith("//") ? "https:" + raw : raw;
+    try {
+      const resolved = new URL(normalized, UPSTREAM_BASE).toString();
+      return /^https?:/i.test(resolved) ? resolved : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveProxy(input) {
+    if (!input || typeof input !== "string") return input;
+    const hit = cache.get(input);
+    if (hit !== undefined) return hit;
+
+    const raw = input.trim();
+    if (!raw || raw.startsWith("/s/")) {
+      cache.set(input, input);
+      return input;
+    }
+    const resolved = resolveUpstream(raw);
+    const out = resolved ? origin + "/s/" + toB64Url(resolved) : input;
+    if (cache.size < 4000) cache.set(input, out);
+    return out;
+  }
+
+  function rewriteSrcsetVal(val) {
+    if (typeof val !== "string") return val;
+    return val
+      .split(",")
+      .map((part) => {
+        const trimmed = part.trim();
+        if (!trimmed) return trimmed;
+        const idx = trimmed.search(/\\s/);
+        if (idx === -1) return resolveProxy(trimmed);
+        return resolveProxy(trimmed.slice(0, idx)) + trimmed.slice(idx);
+      })
+      .join(", ");
   }
 
   function rewriteElementAttrs(el) {
-    if (!el || !el.getAttributeNames || (el.dataset && el.dataset.naproxideDone === "1")) {
-      return;
-    }
     if (!el || !el.getAttributeNames) return;
     for (const attr of el.getAttributeNames()) {
       const val = el.getAttribute(attr);
       if (!val) continue;
-@@ -247,7 +245,6 @@
+
+      if (attr === "srcset" || attr === "data-srcset") {
+        const rewritten = rewriteSrcsetVal(val);
+        if (rewritten !== val) el.setAttribute(attr, rewritten);
+        continue;
+      }
+
+      const isTracked =
+        attr === "src" ||
+        attr === "href" ||
+        attr === "poster" ||
+        attr === "action" ||
+        attr === "xlink:href" ||
+        (attr.startsWith("data-") &&
+          (/(src|url|href|img|image|bg|hero|poster|media)/i.test(attr) ||
+            /^(\\/|https?:\\/\\/|\\/\\/)/.test(val.trim())));
+
+      if (isTracked) {
+        const proxied = resolveProxy(val);
         if (proxied !== val) el.setAttribute(attr, proxied);
       }
     }
-    if (el.dataset) el.dataset.naproxideDone = "1";
   }
 
   function reportUrl(upstreamTarget) {
-@@ -397,207 +394,229 @@
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: "NAPROXIDE_URL", url: upstreamTarget }, origin);
+      }
+    } catch {}
+  }
+
+  reportUrl(UPSTREAM_BASE);
+
+  const imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
+  if (imgSrcDesc && imgSrcDesc.set) {
+    Object.defineProperty(HTMLImageElement.prototype, "src", {
+      get: imgSrcDesc.get,
+      set(val) {
+        return imgSrcDesc.set.call(this, resolveProxy(val));
+      },
+      configurable: true,
+    });
+  }
+
+  const imgSrcsetDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "srcset");
+  if (imgSrcsetDesc && imgSrcsetDesc.set) {
+    Object.defineProperty(HTMLImageElement.prototype, "srcset", {
+      get: imgSrcsetDesc.get,
+      set(val) {
+        return imgSrcsetDesc.set.call(this, rewriteSrcsetVal(val));
+      },
+      configurable: true,
+    });
+  }
+
+  const origFetch = window.fetch.bind(window);
+  window.fetch = function(input, init) {
+    if (typeof input === "string" || input instanceof URL) {
+      return origFetch(resolveProxy(input.toString()), init);
+    }
+    if (input && typeof input === "object" && "url" in input) {
+      return origFetch(new Request(resolveProxy(input.url), input), init);
+    }
+    return origFetch(input, init);
+  };
+
+  const origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+    return origOpen.call(this, method, resolveProxy(url), ...rest);
+  };
+
+  const origWindowOpen = window.open.bind(window);
+  window.open = function(url, target, features) {
+    return origWindowOpen(url ? resolveProxy(url) : url, target, features);
+  };
+
+  function handleHistory(origFn, state, title, url) {
+    if (url) {
+      const resolved = resolveUpstream(String(url));
+      if (resolved) {
+        reportUrl(resolved);
+        return origFn(state, title, "/s/" + toB64Url(resolved));
+      }
+    }
+    return origFn(state, title, url);
+  }
+
+  const origPushState = history.pushState.bind(history);
+  const origReplaceState = history.replaceState.bind(history);
+  history.pushState = (s, t, u) => handleHistory(origPushState, s, t, u);
+  history.replaceState = (s, t, u) => handleHistory(origReplaceState, s, t, u);
+
+  function handleFormNavigation(form) {
+    const method = (form.getAttribute("method") || "GET").toUpperCase();
+    const rawAction = form.getAttribute("action") || UPSTREAM_BASE;
+    const baseTarget = resolveUpstream(rawAction) || UPSTREAM_BASE;
+    const params = new URLSearchParams(new FormData(form));
+
+    if (method === "GET") {
+      const targetUrl = new URL(baseTarget);
+      for (const [k, v] of params.entries()) {
+        targetUrl.searchParams.set(k, v);
+      }
+      const fullTarget = targetUrl.toString();
+      reportUrl(fullTarget);
+      window.location.href = resolveProxy(fullTarget);
+      return true;
+    }
+
+    form.setAttribute("action", resolveProxy(baseTarget));
+    return false;
+  }
+
+  document.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (form instanceof HTMLFormElement && handleFormNavigation(form)) {
+      e.preventDefault();
+    }
+  }, true);
+
+  const origFormSubmit = HTMLFormElement.prototype.submit;
+  HTMLFormElement.prototype.submit = function() {
+    if (handleFormNavigation(this)) return;
+    return origFormSubmit.call(this);
+  };
+
+  document.addEventListener("click", (e) => {
+    const anchor = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!anchor) return;
+    const href = anchor.getAttribute("href");
+    if (!href || href.startsWith("#")) return;
+    const proxied = resolveProxy(href);
+    if (typeof proxied === "string" && proxied !== href) {
+      anchor.setAttribute("href", proxied);
+    }
+    const tgt = anchor.getAttribute("target");
+    if (tgt === "_blank" || tgt === "_top") {
+      anchor.setAttribute("target", "_self");
+    }
+  }, true);
+
+  const pendingNodes = new Set();
+  let rafId = 0;
+
+  function flushPending() {
+    rafId = 0;
+    const nodes = Array.from(pendingNodes);
+    pendingNodes.clear();
+    for (const node of nodes) {
+      if (!node.isConnected) continue;
+      rewriteElementAttrs(node);
+      if (node.querySelectorAll) {
+        const kids = node.querySelectorAll("[src],[href],[poster],[srcset],[data-src],[data-srcset]");
+        for (let i = 0; i < kids.length; i++) {
+          rewriteElementAttrs(kids[i]);
+        }
+      }
+    }
+  }
+
+  function scheduleRewrite(node) {
+    if (!node || node.nodeType !== 1) return;
+    pendingNodes.add(node);
+    if (!rafId) {
+      rafId = requestAnimationFrame(flushPending);
+    }
+  }
 
   const observer = new MutationObserver((mutations) => {
     for (let i = 0; i < mutations.length; i++) {
-      const added = mutations[i].addedNodes;
-      for (let j = 0; j < added.length; j++) {
-        scheduleRewrite(added[j]);
       const m = mutations[i];
       if (m.type === "attributes") {
         scheduleRewrite(m.target);
