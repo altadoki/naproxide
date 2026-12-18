@@ -1,6 +1,7 @@
 import express from "express";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { getProxyDispatcher, getSodiumDispatcher } from "./sodium/index.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -190,13 +191,23 @@ function buildClientRuntimeHook(upstreamUrl) {
     }
   }
 
+  function isLocalProxyUrl(input) {
+    try {
+      const parsed = new URL(input, origin);
+      return parsed.origin === origin && /^\\/(s|sodium)\\//.test(parsed.pathname);
+    } catch {
+      return false;
+    }
+  }
+
   function resolveProxy(input) {
     if (!input || typeof input !== "string") return input;
+    if (isLocalProxyUrl(input)) return input;
     const hit = cache.get(input);
     if (hit !== undefined) return hit;
 
     const raw = input.trim();
-    if (!raw || raw.startsWith("/s/")) {
+    if (!raw || raw.startsWith("/s/") || raw.startsWith("/sodium/")) {
       cache.set(input, input);
       return input;
     }
@@ -204,6 +215,20 @@ function buildClientRuntimeHook(upstreamUrl) {
     const out = resolved ? origin + "/s/" + toB64Url(resolved) : input;
     if (cache.size < 4000) cache.set(input, out);
     return out;
+  }
+
+  function resolveApiProxy(input) {
+    if (typeof input === "string" && isLocalProxyUrl(input)) return input;
+    const resolved = resolveUpstream(input);
+    if (!resolved) return input;
+    try {
+      const sameSite = new URL(resolved).origin === new URL(UPSTREAM_BASE).origin;
+      return sameSite
+        ? origin + "/sodium/" + toB64Url(resolved)
+        : resolveProxy(input);
+    } catch {
+      return resolveProxy(input);
+    }
   }
 
   function rewriteSrcsetVal(val) {
@@ -258,6 +283,7 @@ function buildClientRuntimeHook(upstreamUrl) {
   }
 
   reportUrl(UPSTREAM_BASE);
+  if ("scrollRestoration" in history) history.scrollRestoration = "auto";
 
   const imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
   if (imgSrcDesc && imgSrcDesc.set) {
@@ -284,17 +310,17 @@ function buildClientRuntimeHook(upstreamUrl) {
   const origFetch = window.fetch.bind(window);
   window.fetch = function(input, init) {
     if (typeof input === "string" || input instanceof URL) {
-      return origFetch(resolveProxy(input.toString()), init);
+      return origFetch(resolveApiProxy(input.toString()), init);
     }
     if (input && typeof input === "object" && "url" in input) {
-      return origFetch(new Request(resolveProxy(input.url), input), init);
+      return origFetch(new Request(resolveApiProxy(input.url), input), init);
     }
     return origFetch(input, init);
   };
 
   const origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function(method, url, ...rest) {
-    return origOpen.call(this, method, resolveProxy(url), ...rest);
+    return origOpen.call(this, method, resolveApiProxy(url), ...rest);
   };
 
   const origWindowOpen = window.open.bind(window);
@@ -367,43 +393,54 @@ function buildClientRuntimeHook(upstreamUrl) {
     }
   }, true);
 
-  const pendingNodes = new Set();
+  const pendingElements = new Set();
+  const pendingRoots = new Set();
   let rafId = 0;
 
   function flushPending() {
     rafId = 0;
-    const nodes = Array.from(pendingNodes);
-    pendingNodes.clear();
-    for (const node of nodes) {
-      if (!node.isConnected) continue;
-      rewriteElementAttrs(node);
-      if (node.querySelectorAll) {
-        const kids = node.querySelectorAll("[src],[href],[poster],[srcset],[data-src],[data-srcset]");
-        for (let i = 0; i < kids.length; i++) {
-          rewriteElementAttrs(kids[i]);
-        }
+
+    for (const root of pendingRoots) {
+      if (!root.isConnected) continue;
+      pendingElements.add(root);
+      if (root.querySelectorAll) {
+        const kids = root.querySelectorAll("[src],[href],[poster],[srcset],[data-src],[data-srcset],[data-original],[data-bg]");
+        for (let i = 0; i < kids.length; i++) pendingElements.add(kids[i]);
       }
     }
-  }
+    pendingRoots.clear();
 
-  function scheduleRewrite(node) {
-    if (!node || node.nodeType !== 1) return;
-    pendingNodes.add(node);
-    if (!rafId) {
+    const batch = Array.from(pendingElements).slice(0, 180);
+    for (const node of batch) {
+      pendingElements.delete(node);
+      if (node.isConnected) rewriteElementAttrs(node);
+    }
+
+    if (pendingElements.size || pendingRoots.size) {
       rafId = requestAnimationFrame(flushPending);
     }
   }
 
+  function scheduleElement(node) {
+    if (!node || node.nodeType !== 1) return;
+    pendingElements.add(node);
+    if (!rafId) rafId = requestAnimationFrame(flushPending);
+  }
+
+  function scheduleSubtree(node) {
+    if (!node || node.nodeType !== 1) return;
+    pendingRoots.add(node);
+    if (!rafId) rafId = requestAnimationFrame(flushPending);
+  }
+
   const observer = new MutationObserver((mutations) => {
     for (let i = 0; i < mutations.length; i++) {
-      const m = mutations[i];
-      if (m.type === "attributes") {
-        scheduleRewrite(m.target);
+      const mutation = mutations[i];
+      if (mutation.type === "attributes") {
+        scheduleElement(mutation.target);
       } else {
-        const added = m.addedNodes;
-        for (let j = 0; j < added.length; j++) {
-          scheduleRewrite(added[j]);
-        }
+        const added = mutation.addedNodes;
+        for (let j = 0; j < added.length; j++) scheduleSubtree(added[j]);
       }
     }
   });
@@ -413,22 +450,16 @@ function buildClientRuntimeHook(upstreamUrl) {
     subtree: true,
     attributes: true,
     attributeFilter: [
-      "src",
-      "href",
-      "poster",
-      "action",
-      "xlink:href",
-      "srcset",
-      "data-src",
-      "data-srcset",
-      "data-lazy-src",
-      "data-original",
-      "data-bg",
-      "data-image",
-      "data-hero",
-      "data-poster",
+      "src", "href", "poster", "action", "xlink:href",
+      "srcset", "data-src", "data-srcset", "data-lazy-src",
+      "data-original", "data-bg", "data-image", "data-hero", "data-poster",
     ],
   });
+
+  function scheduleRewrite(node) {
+    scheduleSubtree(node);
+  }
+
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => scheduleRewrite(document.documentElement), { once: true });
@@ -541,36 +572,75 @@ function isPublicAddress(address) {
   return false;
 }
 
-async function assertPublicTarget(target) {
+const DNS_CACHE = new Map();
+const DNS_LOOKUPS = new Map();
+const DNS_CACHE_TTL = 30000;
+const MAX_DNS_CACHE = 256;
+
+async function getValidatedAddresses(hostname) {
+  const now = Date.now();
+  const cached = DNS_CACHE.get(hostname);
+  if (cached && cached.expiresAt > now) {
+    DNS_CACHE.delete(hostname);
+    DNS_CACHE.set(hostname, cached);
+    return cached.addresses;
+  }
+
+  const pending = DNS_LOOKUPS.get(hostname);
+  if (pending) return pending;
+
+  const lookupPromise = lookup(hostname, { all: true, verbatim: true })
+    .then((addresses) => {
+      if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
+        throw new Error("Destination resolves to a private or reserved network");
+      }
+
+      if (DNS_CACHE.size >= MAX_DNS_CACHE) {
+        DNS_CACHE.delete(DNS_CACHE.keys().next().value);
+      }
+      DNS_CACHE.set(hostname, { addresses, expiresAt: Date.now() + DNS_CACHE_TTL });
+      return addresses;
+    })
+    .finally(() => DNS_LOOKUPS.delete(hostname));
+
+  DNS_LOOKUPS.set(hostname, lookupPromise);
+  return lookupPromise;
+}
+
+async function getTargetDispatcher(target, sodium) {
   if (!["http:", "https:"].includes(target.protocol)) {
     throw new Error("Only public HTTP and HTTPS destinations are allowed");
   }
-  const hostname = target.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+
+  const hostname = target.hostname.replace("[", "").replace("]", "").toLowerCase();
   if (hostname === "localhost" || hostname.endsWith(".localhost") ||
       hostname.endsWith(".local") || hostname.endsWith(".internal")) {
     throw new Error("Private network destinations are not allowed");
   }
+
   if (isIP(hostname)) {
-    if (!isPublicAddress(hostname)) throw new Error("Private network destinations are not allowed");
-    return;
+    if (!isPublicAddress(hostname)) {
+      throw new Error("Private network destinations are not allowed");
+    }
+    return undefined;
   }
-  const addresses = await lookup(hostname, { all: true, verbatim: true });
-  if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
-    throw new Error("Destination resolves to a private or reserved network");
-  }
+
+  const addresses = await getValidatedAddresses(hostname);
+  return sodium
+    ? getSodiumDispatcher(hostname, addresses)
+    : getProxyDispatcher(hostname, addresses);
 }
 
 async function readTextBody(response) {
   return Buffer.from(await response.arrayBuffer()).toString("utf8");
 }
 
-async function handleProxyRequest(req, res, rawTargetUrl) {
+async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {}) {
   if (!rawTargetUrl) return res.status(400).json({ error: "Missing target URL" });
 
   let target;
   try {
     target = new URL(normalizeInputRef(rawTargetUrl));
-    await assertPublicTarget(target);
   } catch (err) {
     return res.status(400).json({ error: err.message || "Invalid or blocked URL" });
   }
@@ -611,13 +681,14 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     let upstream;
 
     for (let redirects = 0; redirects <= 5; redirects++) {
-      await assertPublicTarget(target);
+      const dispatcher = await getTargetDispatcher(target, sodium);
       upstream = await fetch(target.toString(), {
         method,
         headers: forwardHeaders,
         body: ["GET", "HEAD"].includes(method) ? undefined : body,
         redirect: "manual",
         signal: controller.signal,
+        ...(dispatcher ? { dispatcher } : {}),
       });
 
       if (![301, 302, 303, 307, 308].includes(upstream.status)) break;
@@ -649,8 +720,23 @@ async function handleProxyRequest(req, res, rawTargetUrl) {
     }
 
     res.setHeader("X-Content-Type-Options", "nosniff");
-    if (/^image\//i.test(contentType) && !upstream.headers.has("cache-control")) {
-      res.setHeader("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
+    const safeToCache =
+      req.method === "GET" &&
+      !req.header("authorization") &&
+      !upstream.headers.has("set-cookie") &&
+      !upstream.headers.has("vary");
+
+    if (!upstream.headers.has("cache-control") && safeToCache) {
+      const isStaticAsset =
+        contentType.startsWith("image/") ||
+        contentType.includes("text/css") ||
+        contentType.includes("javascript") ||
+        contentType.includes("font/");
+      if (isStaticAsset) {
+        res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=3600");
+      } else if (contentType.includes("text/html")) {
+        res.setHeader("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+      }
     }
 
     if (method === "HEAD" || upstream.status === 204 || upstream.status === 304) {
@@ -699,6 +785,15 @@ app.all("/s/:encoded", async (req, res) => {
   }
   const mergedUrl = attachIncomingQueryParams(decodedUrl, req.query);
   return handleProxyRequest(req, res, mergedUrl);
+});
+
+app.all("/sodium/:encoded", async (req, res) => {
+  const decodedUrl = decodeTargetParam(req.params.encoded);
+  if (!decodedUrl) {
+    return res.status(400).json({ error: "Invalid encoded target" });
+  }
+  const mergedUrl = attachIncomingQueryParams(decodedUrl, req.query);
+  return handleProxyRequest(req, res, mergedUrl, { sodium: true });
 });
 
 app.all("/proxy", async (req, res) => {
