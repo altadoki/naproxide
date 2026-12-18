@@ -747,7 +747,7 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
     Referer: target.origin + "/",
   };
 
-  for (const h of ["content-type", "authorization", "range", "if-none-match", "if-modified-since"]) {
+  for (const h of ["content-type", "authorization", "range", "if-none-match", "if-modified-since", "last-event-id"]) {
     const value = req.header(h);
     if (value) forwardHeaders[h] = value;
   }
@@ -764,7 +764,8 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(new Error("Upstream request timed out")), 30000);
+  const requestedEventStream = sodium && /text\\/event-stream/i.test(req.header("accept") || "");
+  const timeout = requestedEventStream ? null : setTimeout(() => controller.abort(new Error("Upstream request timed out")), 30000);
   res.on("close", () => {
     if (!res.writableEnded) controller.abort(new Error("Client disconnected"));
   });
@@ -814,6 +815,10 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
     }
 
     res.setHeader("X-Content-Type-Options", "nosniff");
+    if (contentType.includes("text/event-stream")) {
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("X-Accel-Buffering", "no");
+    }
     const safeToCache =
       req.method === "GET" &&
       !req.header("authorization") &&
@@ -879,7 +884,7 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
       details: err.message,
     });
   } finally {
-    clearTimeout(timeout);
+    if (timeout) clearTimeout(timeout);
   }
 }
 
