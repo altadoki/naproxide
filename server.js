@@ -302,7 +302,7 @@ function buildClientRuntimeHook(upstreamUrl) {
       return origFetch(resolveApiProxy(input.toString()), init);
     }
     if (input && typeof input === "object" && "url" in input) {
-      return origFetch(new Request(resolveProxy(input.url), input), init);
+      return origFetch(new Request(resolveApiProxy(input.url), input), init);
     }
     return origFetch(input, init);
   };
@@ -684,8 +684,19 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
     }
 
     res.setHeader("X-Content-Type-Options", "nosniff");
-    if (/^image\//i.test(contentType) && !upstream.headers.has("cache-control")) {
-      res.setHeader("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
+    const safeToCache =
+      req.method === "GET" &&
+      !req.header("authorization") &&
+      !upstream.headers.has("set-cookie") &&
+      !upstream.headers.has("vary");
+
+    if (!upstream.headers.has("cache-control") && safeToCache) {
+      if (/^image\\//i.test(contentType) ||
+          /^(text\\/css|text\\/javascript|application\\/javascript|font\\/|application\\/font)/i.test(contentType)) {
+        res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=3600");
+      } else if (contentType.includes("text/html")) {
+        res.setHeader("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+      }
     }
 
     if (method === "HEAD" || upstream.status === 204 || upstream.status === 304) {
