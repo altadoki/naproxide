@@ -434,6 +434,21 @@ function buildClientRuntimeHook(upstreamUrl) {
     }
   });
 
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: [
+      "src", "href", "poster", "action", "xlink:href",
+      "srcset", "data-src", "data-srcset", "data-lazy-src",
+      "data-original", "data-bg", "data-image", "data-hero", "data-poster",
+    ],
+  });
+
+  function scheduleRewrite(node) {
+    scheduleSubtree(node);
+  }
+
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => scheduleRewrite(document.documentElement), { once: true });
@@ -576,7 +591,7 @@ async function getTargetDispatcher(target, sodium) {
     throw new Error("Only public HTTP and HTTPS destinations are allowed");
   }
 
-  const hostname = target.hostname.replace(/^\\[|\\]$/g, "").toLowerCase();
+  const hostname = target.hostname.replace("[", "").replace("]", "").toLowerCase();
   if (hostname === "localhost" || hostname.endsWith(".localhost") ||
       hostname.endsWith(".local") || hostname.endsWith(".internal")) {
     throw new Error("Private network destinations are not allowed");
@@ -691,8 +706,12 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
       !upstream.headers.has("vary");
 
     if (!upstream.headers.has("cache-control") && safeToCache) {
-      if (/^image\\//i.test(contentType) ||
-          /^(text\\/css|text\\/javascript|application\\/javascript|font\\/|application\\/font)/i.test(contentType)) {
+      const isStaticAsset =
+        contentType.startsWith("image/") ||
+        contentType.includes("text/css") ||
+        contentType.includes("javascript") ||
+        contentType.includes("font/");
+      if (isStaticAsset) {
         res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=3600");
       } else if (contentType.includes("text/html")) {
         res.setHeader("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
