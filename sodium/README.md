@@ -12,7 +12,7 @@ The browser runtime sends same-origin requests through `/sodium/` when they use:
 - `navigator.sendBeacon()`
 - HTML form submissions, including POST forms
 
-Sodium uses a separate bounded Undici connection pool with persistent connections. It preserves request methods and bodies, forwards relevant request headers, and streams upstream response bodies. It does not invent public cache rules for private or dynamic API responses.
+Sodium uses a separate bounded Undici connection pool with persistent connections. It preserves request methods and bodies, forwards relevant request headers (including Last-Event-ID for EventSource reconnects), and streams upstream response bodies. EventSource streams are not cut off by the proxy's ordinary 30-second request timeout, and proxy buffering is disabled for those responses. Hosting platforms can still impose their own maximum connection duration. It does not invent public cache rules for private or dynamic API responses.
 
 ## XML
 
