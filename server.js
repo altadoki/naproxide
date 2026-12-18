@@ -168,16 +168,16 @@ function escapeXml(value) {
 }
 
 function rewriteXml(xmlText, baseUrl) {
-  const attributePattern = /(\\s(?:href|src|action|poster|uri|url)\\s*=\\s*)(["'])([\\s\\S]*?)\\2/gi;
-  const textUrlPattern = /(<(?:[\\w.-]+:)?(?:loc|link)\\b[^>]*>)([\\s\\S]*?)(<\\/(?:[\\w.-]+:)?(?:loc|link)\\s*>)/gi;
+  const attributePattern = /(\s(?:href|src|action|poster|uri|url)\s*=\s*)(["'])([\s\S]*?)\2/gi;
+  const textUrlPattern = /(<(?:[\w.-]+:)?(?:loc|link)\b[^>]*>)([\s\S]*?)(<\/(?:[\w.-]+:)?(?:loc|link)\s*>)/gi;
 
   let rewritten = xmlText.replace(attributePattern, (_full, prefix, quote, value) => {
     const raw = value.trim();
     if (!raw || raw.startsWith("#") || /^(data:|mailto:|tel:)/i.test(raw)) {
       return _full;
     }
-    const leading = value.match(/^\\s*/)?.[0] || "";
-    const trailing = value.match(/\\s*$/)?.[0] || "";
+    const leading = value.match(/^\s*/)?.[0] || "";
+    const trailing = value.match(/\s*$/)?.[0] || "";
     const proxied = toProxyUrl(raw, baseUrl);
     return prefix + quote + escapeXml(leading + proxied + trailing) + quote;
   });
@@ -187,9 +187,9 @@ function rewriteXml(xmlText, baseUrl) {
     if (!trimmed || trimmed.startsWith("<![CDATA[") || trimmed.startsWith("#")) {
       return _full;
     }
-    if (!/^(https?:|\\/\\/|\\.\\.?\\/)/i.test(trimmed)) return _full;
-    const leading = value.match(/^\\s*/)?.[0] || "";
-    const trailing = value.match(/\\s*$/)?.[0] || "";
+    if (!/^(https?:|\/\/|\.\.?\/)/i.test(trimmed)) return _full;
+    const leading = value.match(/^\s*/)?.[0] || "";
+    const trailing = value.match(/\s*$/)?.[0] || "";
     return openTag + escapeXml(leading + toProxyUrl(trimmed, baseUrl) + trailing) + closeTag;
   });
 
@@ -200,7 +200,7 @@ function isVerificationChallenge(response, htmlText) {
   if ((response.headers.get("cf-mitigated") || "").toLowerCase() === "challenge") {
     return true;
   }
-  if (![403, 429, 503].includes(response.status) && !/text\\/html/i.test(response.headers.get("content-type") || "")) {
+  if (![403, 429, 503].includes(response.status) && !/text\/html/i.test(response.headers.get("content-type") || "")) {
     return false;
   }
   return /just a moment|challenge-platform|cf-chl-|verify you are human|checking your browser|attention required/i.test(
