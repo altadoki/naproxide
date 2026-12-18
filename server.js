@@ -191,8 +191,18 @@ function buildClientRuntimeHook(upstreamUrl) {
     }
   }
 
+  function isLocalProxyUrl(input) {
+    try {
+      const parsed = new URL(input, origin);
+      return parsed.origin === origin && /^\\/(s|sodium)\\//.test(parsed.pathname);
+    } catch {
+      return false;
+    }
+  }
+
   function resolveProxy(input) {
     if (!input || typeof input !== "string") return input;
+    if (isLocalProxyUrl(input)) return input;
     const hit = cache.get(input);
     if (hit !== undefined) return hit;
 
@@ -208,6 +218,7 @@ function buildClientRuntimeHook(upstreamUrl) {
   }
 
   function resolveApiProxy(input) {
+    if (typeof input === "string" && isLocalProxyUrl(input)) return input;
     const resolved = resolveUpstream(input);
     if (!resolved) return input;
     try {
