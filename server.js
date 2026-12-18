@@ -158,6 +158,83 @@ function rewriteCss(cssText, baseUrl) {
     });
 }
 
+function escapeXml(value) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function rewriteXml(xmlText, baseUrl) {
+  const attributePattern = /(\s(?:href|src|action|poster|uri|url)\s*=\s*)(["'])([\s\S]*?)\2/gi;
+  const textUrlPattern = /(<(?:[\w.-]+:)?(?:loc|link)\b[^>]*>)([\s\S]*?)(<\/(?:[\w.-]+:)?(?:loc|link)\s*>)/gi;
+
+  let rewritten = xmlText.replace(attributePattern, (_full, prefix, quote, value) => {
+    const raw = value.trim();
+    if (!raw || raw.startsWith("#") || /^(data:|mailto:|tel:)/i.test(raw)) {
+      return _full;
+    }
+    const leading = value.match(/^\s*/)?.[0] || "";
+    const trailing = value.match(/\s*$/)?.[0] || "";
+    const proxied = toProxyUrl(raw, baseUrl);
+    return prefix + quote + escapeXml(leading + proxied + trailing) + quote;
+  });
+
+  rewritten = rewritten.replace(textUrlPattern, (_full, openTag, value, closeTag) => {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.startsWith("<![CDATA[") || trimmed.startsWith("#")) {
+      return _full;
+    }
+    if (!/^(https?:|\/\/|\.\.?\/)/i.test(trimmed)) return _full;
+    const leading = value.match(/^\s*/)?.[0] || "";
+    const trailing = value.match(/\s*$/)?.[0] || "";
+    return openTag + escapeXml(leading + toProxyUrl(trimmed, baseUrl) + trailing) + closeTag;
+  });
+
+  return rewritten;
+}
+
+function isVerificationChallenge(response, htmlText) {
+  if ((response.headers.get("cf-mitigated") || "").toLowerCase() === "challenge") {
+    return true;
+  }
+  if (![403, 429, 503].includes(response.status) && !/text\/html/i.test(response.headers.get("content-type") || "")) {
+    return false;
+  }
+  return /just a moment|challenge-platform|cf-chl-|verify you are human|checking your browser|attention required/i.test(
+    htmlText.slice(0, 120000)
+  );
+}
+
+function challengeNotice(targetUrl) {
+  const safeUrl = escapeXml(targetUrl);
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Site verification required · Naproxide</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#0a0e1b;color:#edf2ff}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px}
+main{max-width:560px;padding:34px;border:1px solid #293653;border-radius:20px;background:#111a2c;box-shadow:0 24px 80px #0008}
+h1{margin:0 0 12px;font-size:26px}p{color:#aab7d1;line-height:1.65}
+a{display:inline-block;margin-top:12px;padding:12px 17px;border-radius:12px;background:#a9c8ff;color:#091224;text-decoration:none;font-weight:700}
+small{display:block;margin-top:22px;color:#8290aa}
+</style>
+</head>
+<body><main>
+<h1>This site requires verification</h1>
+<p>The website returned an anti-bot or browser verification page. Naproxide cannot complete or bypass that check, and changing the page would likely break the site's verification.</p>
+<p>If you have permission to access the site, try opening it directly in your browser or use an official API or an allowlisted integration.</p>
+<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">Open the original website</a>
+<small>Naproxide · Verification notice</small>
+</main></body>
+</html>`;
+}
+
 function buildClientRuntimeHook(upstreamUrl) {
   const safeUpstream = JSON.stringify(upstreamUrl);
   return `<script data-naproxide-hook="1">
@@ -323,6 +400,23 @@ function buildClientRuntimeHook(upstreamUrl) {
     return origOpen.call(this, method, resolveApiProxy(url), ...rest);
   };
 
+  if (window.EventSource) {
+    const OriginalEventSource = window.EventSource;
+    function RoutedEventSource(url, options) {
+      return new OriginalEventSource(resolveApiProxy(String(url)), options);
+    }
+    RoutedEventSource.prototype = OriginalEventSource.prototype;
+    Object.setPrototypeOf(RoutedEventSource, OriginalEventSource);
+    window.EventSource = RoutedEventSource;
+  }
+
+  if (navigator.sendBeacon) {
+    const originalSendBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data) {
+      return originalSendBeacon(resolveApiProxy(String(url)), data);
+    };
+  }
+
   const origWindowOpen = window.open.bind(window);
   window.open = function(url, target, features) {
     return origWindowOpen(url ? resolveProxy(url) : url, target, features);
@@ -361,7 +455,7 @@ function buildClientRuntimeHook(upstreamUrl) {
       return true;
     }
 
-    form.setAttribute("action", resolveProxy(baseTarget));
+    form.setAttribute("action", resolveApiProxy(baseTarget));
     return false;
   }
 
@@ -653,7 +747,7 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
     Referer: target.origin + "/",
   };
 
-  for (const h of ["content-type", "authorization", "range", "if-none-match", "if-modified-since"]) {
+  for (const h of ["content-type", "authorization", "range", "if-none-match", "if-modified-since", "last-event-id"]) {
     const value = req.header(h);
     if (value) forwardHeaders[h] = value;
   }
@@ -670,7 +764,8 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(new Error("Upstream request timed out")), 30000);
+  const requestedEventStream = sodium && /text\/event-stream/i.test(req.header("accept") || "");
+  const timeout = requestedEventStream ? null : setTimeout(() => controller.abort(new Error("Upstream request timed out")), 30000);
   res.on("close", () => {
     if (!res.writableEnded) controller.abort(new Error("Client disconnected"));
   });
@@ -720,6 +815,10 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
     }
 
     res.setHeader("X-Content-Type-Options", "nosniff");
+    if (contentType.includes("text/event-stream")) {
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("X-Accel-Buffering", "no");
+    }
     const safeToCache =
       req.method === "GET" &&
       !req.header("authorization") &&
@@ -745,11 +844,22 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
     }
     if (contentType.includes("text/html")) {
       const html = await readTextBody(upstream);
+      if (isVerificationChallenge(upstream, html)) {
+        res.status(403);
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        return res.send(challengeNotice(upstream.url || target.toString()));
+      }
       return res.send(rewriteHtml(html, upstream.url || target.toString()));
     }
     if (contentType.includes("text/css")) {
       const css = await readTextBody(upstream);
       return res.send(rewriteCss(css, upstream.url || target.toString()));
+    }
+    if (contentType.includes("xml") || contentType.includes("+xml")) {
+      const xml = await readTextBody(upstream);
+      res.setHeader("Content-Type", contentType || "application/xml");
+      return res.send(rewriteXml(xml, upstream.url || target.toString()));
     }
 
     if (!upstream.body) return res.end();
@@ -774,7 +884,7 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
       details: err.message,
     });
   } finally {
-    clearTimeout(timeout);
+    if (timeout) clearTimeout(timeout);
   }
 }
 
