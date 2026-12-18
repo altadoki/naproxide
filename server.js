@@ -438,20 +438,65 @@ function buildClientRuntimeHook(upstreamUrl) {
   history.pushState = (s, t, u) => handleHistory(origPushState, s, t, u);
   history.replaceState = (s, t, u) => handleHistory(origReplaceState, s, t, u);
 
-  function handleFormNavigation(form) {
+  function collectFormEntries(form, submitter) {
+    let data;
+    try {
+      data = submitter ? new FormData(form, submitter) : new FormData(form);
+    } catch {
+      data = new FormData(form);
+    }
+
+    const entries = Array.from(data.entries())
+      .filter(([name, value]) => name && typeof value === "string");
+
+    if (submitter && submitter.name && !entries.some(([name, value]) =>
+      name === submitter.name && value === String(submitter.value || "")
+    )) {
+      entries.push([submitter.name, String(submitter.value || "")]);
+    }
+
+    if (entries.length) return entries;
+
+    for (const control of Array.from(form.elements || [])) {
+      if (!control.name || control.disabled) continue;
+      const type = (control.type || "").toLowerCase();
+      if ((type === "checkbox" || type === "radio") && !control.checked) continue;
+      if (["button", "submit", "reset", "image", "file"].includes(type)) {
+        if (control !== submitter) continue;
+      }
+
+      if (control.tagName === "SELECT" && control.multiple) {
+        for (const option of Array.from(control.options)) {
+          if (option.selected && !option.disabled) entries.push([control.name, option.value]);
+        }
+      } else if (control.value !== undefined) {
+        entries.push([control.name, String(control.value)]);
+      }
+    }
+
+    return entries;
+  }
+
+  function handleFormNavigation(form, submitter = null) {
     const method = (form.getAttribute("method") || "GET").toUpperCase();
     const rawAction = form.getAttribute("action") || UPSTREAM_BASE;
     const baseTarget = resolveUpstream(rawAction) || UPSTREAM_BASE;
-    const params = new URLSearchParams(new FormData(form));
 
     if (method === "GET") {
       const targetUrl = new URL(baseTarget);
-      for (const [k, v] of params.entries()) {
-        targetUrl.searchParams.set(k, v);
+      const entries = collectFormEntries(form, submitter);
+      const submittedKeys = new Set(entries.map(([key]) => key));
+
+      for (const key of submittedKeys) {
+        targetUrl.searchParams.delete(key);
       }
+      for (const [key, value] of entries) {
+        targetUrl.searchParams.append(key, value);
+      }
+
       const fullTarget = targetUrl.toString();
       reportUrl(fullTarget);
-      window.location.href = resolveProxy(fullTarget);
+      window.location.assign(resolveProxy(fullTarget));
       return true;
     }
 
@@ -461,14 +506,14 @@ function buildClientRuntimeHook(upstreamUrl) {
 
   document.addEventListener("submit", (e) => {
     const form = e.target;
-    if (form instanceof HTMLFormElement && handleFormNavigation(form)) {
+    if (form instanceof HTMLFormElement && handleFormNavigation(form, e.submitter || null)) {
       e.preventDefault();
     }
   }, true);
 
   const origFormSubmit = HTMLFormElement.prototype.submit;
   HTMLFormElement.prototype.submit = function() {
-    if (handleFormNavigation(this)) return;
+    if (handleFormNavigation(this, null)) return;
     return origFormSubmit.call(this);
   };
 
