@@ -573,6 +573,7 @@ function isPublicAddress(address) {
 }
 
 const DNS_CACHE = new Map();
+const DNS_LOOKUPS = new Map();
 const DNS_CACHE_TTL = 30000;
 const MAX_DNS_CACHE = 256;
 
@@ -585,16 +586,25 @@ async function getValidatedAddresses(hostname) {
     return cached.addresses;
   }
 
-  const addresses = await lookup(hostname, { all: true, verbatim: true });
-  if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
-    throw new Error("Destination resolves to a private or reserved network");
-  }
+  const pending = DNS_LOOKUPS.get(hostname);
+  if (pending) return pending;
 
-  if (DNS_CACHE.size >= MAX_DNS_CACHE) {
-    DNS_CACHE.delete(DNS_CACHE.keys().next().value);
-  }
-  DNS_CACHE.set(hostname, { addresses, expiresAt: now + DNS_CACHE_TTL });
-  return addresses;
+  const lookupPromise = lookup(hostname, { all: true, verbatim: true })
+    .then((addresses) => {
+      if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
+        throw new Error("Destination resolves to a private or reserved network");
+      }
+
+      if (DNS_CACHE.size >= MAX_DNS_CACHE) {
+        DNS_CACHE.delete(DNS_CACHE.keys().next().value);
+      }
+      DNS_CACHE.set(hostname, { addresses, expiresAt: Date.now() + DNS_CACHE_TTL });
+      return addresses;
+    })
+    .finally(() => DNS_LOOKUPS.delete(hostname));
+
+  DNS_LOOKUPS.set(hostname, lookupPromise);
+  return lookupPromise;
 }
 
 async function getTargetDispatcher(target, sodium) {
