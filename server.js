@@ -764,7 +764,7 @@ async function handleProxyRequest(req, res, rawTargetUrl, { sodium = false } = {
   }
 
   const controller = new AbortController();
-  const requestedEventStream = sodium && /text\\/event-stream/i.test(req.header("accept") || "");
+  const requestedEventStream = sodium && /text\/event-stream/i.test(req.header("accept") || "");
   const timeout = requestedEventStream ? null : setTimeout(() => controller.abort(new Error("Upstream request timed out")), 30000);
   res.on("close", () => {
     if (!res.writableEnded) controller.abort(new Error("Client disconnected"));
