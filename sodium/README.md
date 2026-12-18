@@ -1,9 +1,31 @@
 # Sodium
 
-Sodium is Naproxide's dedicated same-site API request lane.
+Sodium is Naproxide's dedicated lane for requests made by a proxied site back to its own origin.
 
-When a proxied page calls `fetch()` or `XMLHttpRequest` for an endpoint on the same upstream origin as the page, the client runtime routes that request through `/sodium/` instead of the general `/s/` route.
+## Routed request types
 
-Sodium uses its own bounded Undici connection pools with persistent connections. DNS results are checked against the public-address policy and pinned into the connection lookup, so the address validated by Naproxide is the address used for the connection. Responses continue to stream to the page; Sodium does not cache private or dynamic API data.
+The browser runtime sends same-origin requests through `/sodium/` when they use:
 
-The general proxy and Sodium have separate connection pools so API traffic can reuse connections without competing with the broader asset/page traffic.
+- `fetch()`, including Request objects
+- `XMLHttpRequest`
+- `EventSource` server-sent event streams
+- `navigator.sendBeacon()`
+- HTML form submissions, including POST forms
+
+Sodium uses a separate bounded Undici connection pool with persistent connections. It preserves request methods and bodies, forwards relevant request headers (including Last-Event-ID for EventSource reconnects), and streams upstream response bodies. EventSource streams are not cut off by the proxy's ordinary 30-second request timeout, and proxy buffering is disabled for those responses. Hosting platforms can still impose their own maximum connection duration. It does not invent public cache rules for private or dynamic API responses.
+
+## XML
+
+The regular proxy preserves XML media types and rewrites common URL-bearing attributes plus RSS/Atom/sitemap `link` and `loc` elements so their links continue through Naproxide. XML is not injected with an HTML script.
+
+## Verification challenges
+
+Naproxide detects common anti-bot verification responses and displays a clear notice. Sodium does not bypass CAPTCHA, browser verification, access controls, or site anti-bot checks. Use the site's official API or an allowlisted integration where available.
+
+## WebSockets
+
+WebSocket tunneling is not provided by this Sodium module. It requires HTTP upgrade support in the hosting runtime; the current serverless deployment path does not provide a reliable upgrade endpoint. EventSource and fetch-based streaming are supported.
+
+## Connection profiles
+
+The general proxy and Sodium keep separate pools so in-site API traffic can reuse its connections without sharing the same pool as ordinary page and asset traffic.
