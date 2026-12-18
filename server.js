@@ -1,4 +1,6 @@
 import express from "express";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -516,86 +518,177 @@ function attachIncomingQueryParams(decodedUrl, reqQuery) {
   }
 }
 
+function isPublicAddress(address) {
+  const ip = address.toLowerCase().split("%")[0];
+  const version = isIP(ip);
+  if (version === 4) {
+    const octets = ip.split(".").map(Number);
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && (b === 168 || b === 0)) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    if (a === 198 && (b === 18 || b === 19 || b === 51)) return false;
+    if (a === 203 && b === 0) return false;
+    return true;
+  }
+  if (version === 6) {
+    if (ip === "::" || ip === "::1" || ip.startsWith("fe80:") ||
+        ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("ff")) return false;
+    return ip.startsWith("2") || ip.startsWith("3");
+  }
+  return false;
+}
+
+async function assertPublicTarget(target) {
+  if (!["http:", "https:"].includes(target.protocol)) {
+    throw new Error("Only public HTTP and HTTPS destinations are allowed");
+  }
+  const hostname = target.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (hostname === "localhost" || hostname.endsWith(".localhost") ||
+      hostname.endsWith(".local") || hostname.endsWith(".internal")) {
+    throw new Error("Private network destinations are not allowed");
+  }
+  if (isIP(hostname)) {
+    if (!isPublicAddress(hostname)) throw new Error("Private network destinations are not allowed");
+    return;
+  }
+  const addresses = await lookup(hostname, { all: true, verbatim: true });
+  if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
+    throw new Error("Destination resolves to a private or reserved network");
+  }
+}
+
+async function readTextBody(response) {
+  return Buffer.from(await response.arrayBuffer()).toString("utf8");
+}
+
 async function handleProxyRequest(req, res, rawTargetUrl) {
-  if (!rawTargetUrl) {
-    return res.status(400).json({ error: "Missing target URL" });
-  }
+  if (!rawTargetUrl) return res.status(400).json({ error: "Missing target URL" });
 
-  let parsed;
+  let target;
   try {
-    parsed = new URL(normalizeInputRef(rawTargetUrl));
-  } catch {
-    return res.status(400).json({ error: "Invalid URL" });
-  }
-
-  if (!["http:", "https:"].includes(parsed.protocol)) {
-    return res
-      .status(400)
-      .json({ error: "Only http and https are allowed" });
+    target = new URL(normalizeInputRef(rawTargetUrl));
+    await assertPublicTarget(target);
+  } catch (err) {
+    return res.status(400).json({ error: err.message || "Invalid or blocked URL" });
   }
 
   const forwardHeaders = {
-    "User-Agent":
-      req.header("user-agent") ||
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "User-Agent": req.header("user-agent") ||
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
     Accept: req.header("accept") || "*/*",
-    Referer: req.header("x-target-referer") || `${parsed.origin}/`,
+    "Accept-Language": req.header("accept-language") || "en-US,en;q=0.9",
+    Referer: target.origin + "/",
   };
 
-  for (const h of ["content-type", "authorization", "range"]) {
-    const headerVal = req.header(h);
-    if (headerVal) forwardHeaders[h] = headerVal;
+  for (const h of ["content-type", "authorization", "range", "if-none-match", "if-modified-since"]) {
+    const value = req.header(h);
+    if (value) forwardHeaders[h] = value;
   }
   const targetOrigin = req.header("x-target-origin");
-  if (targetOrigin) {
-    forwardHeaders["Origin"] = targetOrigin;
-  }
+  if (targetOrigin) forwardHeaders.Origin = targetOrigin;
+  const targetReferer = req.header("x-target-referer");
+  if (targetReferer) forwardHeaders.Referer = targetReferer;
 
-  const fetchOptions = {
-    method: req.method,
-    headers: forwardHeaders,
-    redirect: "follow",
-  };
-
+  let requestBody;
   if (!["GET", "HEAD"].includes(req.method)) {
     const chunks = [];
-    for await (const chunk of req) {
-      chunks.push(chunk);
-    }
-    if (chunks.length > 0) {
-      fetchOptions.body = Buffer.concat(chunks);
-    }
+    for await (const chunk of req) chunks.push(chunk);
+    if (chunks.length) requestBody = Buffer.concat(chunks);
   }
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new Error("Upstream request timed out")), 30000);
+  res.on("close", () => {
+    if (!res.writableEnded) controller.abort(new Error("Client disconnected"));
+  });
+
   try {
-    const upstream = await fetch(parsed.toString(), fetchOptions);
-    const effectiveUrl = upstream.url || parsed.toString();
-    const contentType = upstream.headers.get("content-type") || "";
-    const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
+    let method = req.method;
+    let body = requestBody;
+    let upstream;
 
-    res.status(upstream.status);
-    for (const [key, value] of upstream.headers.entries()) {
-      if (!BLOCKED_RESPONSE_HEADERS.has(key.toLowerCase())) {
-        res.setHeader(key, value);
+    for (let redirects = 0; redirects <= 5; redirects++) {
+      await assertPublicTarget(target);
+      upstream = await fetch(target.toString(), {
+        method,
+        headers: forwardHeaders,
+        body: ["GET", "HEAD"].includes(method) ? undefined : body,
+        redirect: "manual",
+        signal: controller.signal,
+      });
+
+      if (![301, 302, 303, 307, 308].includes(upstream.status)) break;
+      const location = upstream.headers.get("location");
+      if (!location || redirects === 5) {
+        await upstream.body?.cancel();
+        throw new Error("Too many redirects");
       }
+      const nextTarget = new URL(location, target);
+      await upstream.body?.cancel();
+      if (upstream.status === 303 ||
+          ((upstream.status === 301 || upstream.status === 302) && method === "POST")) {
+        method = "GET";
+        body = undefined;
+        delete forwardHeaders["content-type"];
+      }
+      target = nextTarget;
     }
 
+    const contentType = upstream.headers.get("content-type") || "";
+    res.status(upstream.status);
+    const blockedHeaders = new Set([
+      ...BLOCKED_RESPONSE_HEADERS,
+      "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+      "te", "trailer", "upgrade", "set-cookie",
+    ]);
+    for (const [key, value] of upstream.headers.entries()) {
+      if (!blockedHeaders.has(key.toLowerCase())) res.setHeader(key, value);
+    }
+
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (/^image\//i.test(contentType) && !upstream.headers.has("cache-control")) {
+      res.setHeader("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
+    }
+
+    if (method === "HEAD" || upstream.status === 204 || upstream.status === 304) {
+      await upstream.body?.cancel();
+      return res.end();
+    }
     if (contentType.includes("text/html")) {
-      const html = bodyBuffer.toString("utf8");
-      return res.send(rewriteHtml(html, effectiveUrl));
+      const html = await readTextBody(upstream);
+      return res.send(rewriteHtml(html, upstream.url || target.toString()));
     }
-
     if (contentType.includes("text/css")) {
-      const css = bodyBuffer.toString("utf8");
-      return res.send(rewriteCss(css, effectiveUrl));
+      const css = await readTextBody(upstream);
+      return res.send(rewriteCss(css, upstream.url || target.toString()));
     }
 
-    return res.send(bodyBuffer);
+    if (!upstream.body) return res.end();
+    const reader = upstream.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!res.write(Buffer.from(value))) {
+          await new Promise((resolve) => res.once("drain", resolve));
+        }
+      }
+      return res.end();
+    } finally {
+      reader.releaseLock();
+    }
   } catch (err) {
-    return res.status(502).json({
-      error: "Failed to fetch target URL",
+    if (res.headersSent) return res.destroy(err);
+    const timedOut = controller.signal.aborted;
+    return res.status(timedOut ? 504 : 502).json({
+      error: timedOut ? "Upstream request timed out or was cancelled" : "Failed to fetch target URL",
       details: err.message,
     });
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
